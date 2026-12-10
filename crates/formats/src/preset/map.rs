@@ -143,6 +143,8 @@ pub fn ref_cutoff_hz(x: f64) -> f64 {
 }
 
 /// Octaves the reference normalized cutoff spans: log2(22050 / 8.1758).
+/// Top of the compressor makeup param; the engine stops the compressor modes lower.
+const COMP_MAKEUP_TOP_DB: f64 = bass_synth_dsp::fx::FX_EXT[bass_synth_dsp::fx::X_CMP + 5].1 as f64;
 const REF_CUTOFF_OCT: f64 = 11.397_131_130_462_9;
 
 fn level_db(v: f64, lo: f64, hi: f64) -> f64 {
@@ -1679,7 +1681,12 @@ static COMP_SINGLE: FxSpec = FxSpec {
             |_| 1465,
             |v, _| {
                 let x = v.num();
-                ct(if x > 0.0 { 20.0 * fm::log10(x) } else { 0.0 }, 0.0, 24.0, "makeup dB")
+                ct(
+                    if x > 0.0 { 20.0 * fm::log10(x) } else { 0.0 },
+                    0.0,
+                    COMP_MAKEUP_TOP_DB,
+                    "makeup dB",
+                )
             },
             Def::N(1.0),
         ),

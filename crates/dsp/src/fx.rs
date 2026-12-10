@@ -144,6 +144,20 @@ pub const X2_FX_REV: usize = 174;
 pub const FX_REV: f32 = 3.0;
 /// Span the matrix moves the compressor threshold by at full depth: its range before it reached -120 dB.
 pub const COMP_THR_MOD_SPAN: f32 = 60.0;
+/// Makeup gain the compressor modes stop at; the limiter takes the whole range.
+pub const COMP_MAKEUP_MAX_DB: f32 = 30.0;
+/// Span the matrix moves the makeup gain by at full depth: its range before it reached 36 dB.
+pub const COMP_MAKEUP_MOD_SPAN: f32 = 24.0;
+
+/// Makeup gain in dB of the compressor module in its current mode.
+pub fn comp_makeup_db(p: &FxParams) -> f32 {
+    let db = p.ext[X_CMP + 5];
+    if p.x2[X2_COMP_MODE].round() >= 2.0 {
+        db
+    } else {
+        db.min(COMP_MAKEUP_MAX_DB)
+    }
+}
 const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
 pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
 pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
@@ -337,13 +351,14 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     (0.0, 1.0, 0.4, true),
     (0.0, 1.0, 1.0, true),
     (0.0, 1.0, 0.181818, true),
-    // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, then 4 unused
+    // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB (see `comp_makeup_db`),
+    // then 4 unused
     (0.0, 1.0, 0.0, false),
     (-120.0, 0.0, -18.0, true),
     (1.0, 20.0, 4.0, true),
     (0.1, 200.0, 10.0, true),
     (5.0, 1000.0, 120.0, true),
-    (0.0, 24.0, 0.0, true),
+    (0.0, 36.0, 0.0, true),
     (0.0, 1.0, 0.0, false),
     (0.0, 1.0, 0.0, false),
     (0.0, 1.0, 0.0, false),
@@ -415,6 +430,12 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                     min,
                     max,
                     span: COMP_THR_MOD_SPAN,
+                    log: false,
+                }),
+                (_, 1465) => Some(FxModSpec {
+                    min,
+                    max,
+                    span: COMP_MAKEUP_MOD_SPAN,
                     log: false,
                 }),
                 (_, 1441 | 1446 | 1451) => {
@@ -2370,7 +2391,7 @@ impl FxRack {
             p.ext[X_CMP + 2],
             p.ext[X_CMP + 3],
             p.ext[X_CMP + 4],
-            p.ext[X_CMP + 5],
+            comp_makeup_db(p),
         );
         let mode = p.x2[X2_COMP_MODE].round().clamp(0.0, 2.0) as u8;
         if mode != self.comp_mode {
@@ -3523,6 +3544,27 @@ mod tests {
         assert!(g * 0.25 <= ceil + 1e-6, "{}", g * 0.25);
         assert!(g * 0.25 > ceil * 0.99, "{}", g * 0.25);
         assert!((sine_gain_at(&p, 200.0, 0.02) - 10.0_f32.powf(12.0 / 20.0)).abs() < 0.01);
+    }
+
+    // The manual: makeup gain reaches about 30 dB on the compressor and 36 dB on the limiter.
+    #[test]
+    fn makeup_reaches_30_db_on_the_compressor_and_36_on_the_limiter() {
+        assert_eq!(FX_EXT[X_CMP + 5].1, 36.0);
+        let at = |mode: f32, db: f32| {
+            let mut p = comp_params(mode);
+            p.set_ext(X_CMP + 1, 0.0);
+            p.set_ext(X_CMP + 5, db);
+            sine_gain_at(&p, 200.0, 0.001)
+        };
+        for (mode, top) in [(0.0, 30.0), (1.0, 30.0), (2.0, 36.0)] {
+            let unity = at(mode, 0.0);
+            let full = at(mode, 36.0) / unity;
+            assert!(
+                (full - 10.0_f32.powf(top / 20.0)).abs() / full < 0.01,
+                "mode {mode}: {full}"
+            );
+        }
+        assert_eq!(fx_mod_spec(1465).map(|s| s.span), Some(24.0));
     }
 
     /// Output RMS over input RMS of the left channel, once settled.

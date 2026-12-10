@@ -12,7 +12,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::fx::sync::SYNC_BEATS;
-use bass_synth_dsp::fx::{FX_REV, RATE_MAX_HZ, X2_FX_REV};
+use bass_synth_dsp::fx::{COMP_MAKEUP_MAX_DB, FX_REV, RATE_MAX_HZ, X2_FX_REV};
 use bass_synth_dsp::modulation::{is_mod_dest, lfo_param_id, mod_slot_param_id, MOD_SLOT_OUTPUT_BASE};
 
 const LOW_PARAMS: usize = 0x3460;
@@ -1874,7 +1874,14 @@ fn fx_module(fx: usize, prm: &[f64; COUNT], blob: &[u8], notes: &mut Notes) -> V
                 &lab("Release"),
                 "release ms",
             );
-            notes.put_range(1465, comp_gain_db(p(139)), 0.0, 24.0, &lab("Gain"), "gain dB");
+            notes.put_range(
+                1465,
+                comp_gain_db(p(139)),
+                0.0,
+                COMP_MAKEUP_MAX_DB as f64,
+                &lab("Gain"),
+                "gain dB",
+            );
             notes.put(2062, p(P_COMP_WET), &lab("Mix"), None);
             Vec::new()
         }
