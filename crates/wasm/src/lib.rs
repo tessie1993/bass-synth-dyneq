@@ -39,6 +39,8 @@ mod shell;
 mod tables;
 mod ui_law;
 mod ui_tables;
+mod wt_doc;
+mod wt_edit;
 mod wt_sized;
 
 mod midi;

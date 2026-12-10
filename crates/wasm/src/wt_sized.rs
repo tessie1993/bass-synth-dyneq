@@ -7,7 +7,10 @@
 //! Safety: `b` must come from `wt_build_new` and not be freed; `ptr` is the engine host.
 
 use super::WasmHost;
-use bass_synth_dsp::wavetable::{transfer_reason, view_frames, SizedTable, TransferPlan, VIEW_MAX, WT_MAX_FRAMES};
+use bass_synth_dsp::osc_view::WTE_CYCLE;
+use bass_synth_dsp::wavetable::{
+    transfer_reason, view_frames, SizedTable, TransferPlan, VIEW_MAX, WT_MAX_FRAMES, WT_MORPH_NONE,
+};
 
 /// Longest source a build takes: 256 frames of the longest cycle an import cuts (9999 samples).
 const BUILD_MAX: usize = WT_MAX_FRAMES * 9999;
@@ -56,6 +59,18 @@ pub unsafe extern "C" fn wt_build_run(b: *mut WtBuild, osc: u32, frames: u32, cy
     w.input = Vec::new();
     let slot = 1 + osc.min(2) as usize;
     w.plan = table.map(|t| TransferPlan::new(t, slot));
+    w.plan.as_ref().map_or(0, |p| p.frames() as u32)
+}
+
+/// Builds the table the wavetable editor (`wt_edit`) makes, at its own frame count, for the user slot (slot 0)
+/// and starts its transfer; returns its frames.
+#[no_mangle]
+pub unsafe extern "C" fn wt_build_edit(b: *mut WtBuild) -> u32 {
+    let w = &mut *b;
+    let mut pcm = vec![0.0_f32; WT_MAX_FRAMES * WTE_CYCLE];
+    let frames = crate::wt_edit::with(|e| e.table(&mut pcm));
+    let table = SizedTable::build(&pcm, frames, WTE_CYCLE, WT_MORPH_NONE);
+    w.plan = table.map(|t| TransferPlan::new(t, 0));
     w.plan.as_ref().map_or(0, |p| p.frames() as u32)
 }
 

@@ -214,6 +214,18 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         ("SIZE", "MIDITOOL_NOTES", crate::MT_MAX_NOTES),
     ];
     let sizes = sizes.into_iter().map(|(g, n, v)| (g, n, v as u32));
+    let wte = bass_synth_dsp::osc_view::WTE_GROUPS
+        .iter()
+        .map(|&(n, op)| ("SIZE", n, op as u32))
+        .chain([
+            ("SIZE", "WTE_OPS", bass_synth_dsp::osc_view::WTE_OPS.len() as u32),
+            (
+                "SIZE",
+                "WTE_MAX_FRAMES",
+                bass_synth_dsp::osc_view::WTE_MAX_FRAMES as u32,
+            ),
+        ]);
+    let sizes = sizes.chain(wte);
     use bass_synth_dsp::{osc_panel as op, osc_view as ov};
     let named = |group: &'static str, names: &'static [&'static str]| {
         names.iter().zip(0u32..).map(move |(&n, i)| (group, n, i))
@@ -228,7 +240,8 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(named("DISPLAY_SHAPE", &ov::SHAPES))
         .chain(named("DISPLAY_STYLE", &ov::STYLES))
         .chain(named("POINTER", &ov::POINTERS))
-        .chain(named("GESTURE", &ov::GESTURES));
+        .chain(named("GESTURE", &ov::GESTURES))
+        .chain(named("WTE_TEXT", &ov::WTE_TEXTS));
     use bass_synth_dsp::curve_edit as ce;
     use bass_synth_dsp::matrix as mx;
     let curve = [
