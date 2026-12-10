@@ -885,7 +885,17 @@
   .rz-grip { width: 48px; }
 }
 .kb-dock[data-sized] .kb-keys-outer { height: var(--kb-keys-h); }
-.kb-dock[data-kb-state="hidden"] > .rz-handle { display: none; }
+/* desktop mouse: a slim keyboard handle in the gap between the control strip and the keys */
+@media (min-width: 1100px) and (not (any-pointer: coarse)) {
+  .kb-dock > .rz-handle { height: 8px; margin: -4px 0; }
+}
+/* tablet layout: the dock is split between the page and a strip at the bottom, so the keyboard has no handle there */
+@media (min-width: 600px) and (max-width: 1099.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
+  .kb-dock > .rz-handle { display: none; }
+}
+@media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
+  .kb-dock[data-kb-state="hidden"] > .rz-handle { display: none; }
+}
 .sq-stage > .rz-handle { order: 1; }
 /* a phone roll with a size of its own: the clip editor grows with it and the page scrolls to its toolbar */
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
