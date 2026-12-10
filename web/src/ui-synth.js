@@ -61,6 +61,8 @@ import {
   harmonicFill,
   oscPanelLayout,
   rustLayout,
+  NOISE_COLOR_ID,
+  NOISE_PAN_ID,
 } from './web-audio.js';
 import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
@@ -1862,6 +1864,11 @@ export function mountSynthUi(container, host) {
   mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: UI_THEME.sig });
   mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: UI_THEME.sig });
   noiseBody.appendChild(noiseKnobs);
+  const noiseTone = document.createElement('div');
+  noiseTone.className = 's2-knob-row';
+  mountParamKnob(noiseTone, NOISE_COLOR_ID, { label: 'COLOR', size: 34, color: UI_THEME.sig });
+  mountParamKnob(noiseTone, NOISE_PAN_ID, { label: 'PAN', size: 34, color: UI_THEME.sig });
+  noiseBody.appendChild(noiseTone);
   noiseCard.appendChild(noiseBody);
   upperRow.appendChild(noiseCard);
 
