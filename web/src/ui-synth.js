@@ -1068,7 +1068,7 @@ export function mountSynthUi(container, host) {
       subTabBtns[k].classList.toggle('is-active', k === id);
       subTabBtns[k].setAttribute('aria-selected', k === id ? 'true' : 'false');
     });
-    if (soundStrip) soundStrip.mark();
+    if (soundStrip) soundStrip.mark(id);
   }
 
   // Phone: the one tab row of the SOUND group, each module of the sound book and MIX (Rust SOUND_STRIP)
@@ -2024,8 +2024,8 @@ export function mountSynthUi(container, host) {
       return b;
     });
     soundStrip = {
-      mark() {
-        const cur = activeSubTab === 'osc' ? soundBook.current() : activeSubTab;
+      mark(tab = activeSubTab) {
+        const cur = tab === 'osc' ? soundBook.current() : tab;
         stripBtns.forEach((b, i) => {
           const isOn = stripOn[SOUND_STRIP[i]];
           b.classList.toggle('is-on', !!(isOn && isOn()));
