@@ -536,6 +536,11 @@ pub fn q_handle_x(cx: f32, q: f32, side: u32) -> f32 {
     }
 }
 
+/// Q of a band whose handle (`side` 0 left, 1 right) is dragged to `px` from its node at `cx`.
+pub fn q_handle_drag(cx: f32, px: f32, side: u32) -> f32 {
+    crate::ui_law::eq_q_from_drag(if side == 0 { cx - px } else { px - cx })
+}
+
 /// Frequency of edge filter param `id` dragged to `px` on a plot from `x0`, `w` px wide, within its range.
 pub fn edge_drag_freq(id: u32, px: f32, x0: f32, w: f32) -> f32 {
     let f = plot_freq(px, x0, w);
@@ -920,6 +925,8 @@ mod tests {
         assert!(live_dot(-0.1) && !live_dot(0.05));
         assert!(tether(110.0, 100.0) && !tether(101.0, 100.0) && !tether(10.0, 100.0));
         assert_eq!(q_handle_x(100.0, 4.0, 0), 100.0 - crate::ui_law::eq_q_handle_dist(4.0));
+        let d = crate::ui_law::eq_q_handle_dist(4.0);
+        assert!(close(q_handle_drag(100.0, 100.0 - d, 0), 4.0) && close(q_handle_drag(100.0, 100.0 + d, 1), 4.0));
         assert_eq!(q_handle_x(100.0, 4.0, 1), 100.0 + crate::ui_law::eq_q_handle_dist(4.0));
     }
 

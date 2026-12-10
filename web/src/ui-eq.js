@@ -16,9 +16,9 @@ import {
   TELE,
   EQ_EDGE_SLOPES,
   EQ_BAND_SLOPES,
-  eqQFromDrag,
   eqChromeTop,
   KNOB_GESTURE,
+  EQ_AXIS,
 } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { makeCollapsible } from './ui-shell.js';
@@ -1157,7 +1157,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       valEl.textContent = sliderText(pid, v);
     };
     const setFrom = (e) => {
-      const r = uiBox(bar);
+      const r = bar.getBoundingClientRect();
       setEqParam(pid, host.rule('eq_bar_value', pid, e.clientX - r.left, r.width));
       render(host.getParam(pid));
     };
@@ -2366,25 +2366,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
   // ---------------------------------------------------------------------------
   // 6. Canvas Geometry & Interactive Band / Whisker / Q / HP / LP Manipulation
   // ---------------------------------------------------------------------------
-  const PAD_L = 38;
-  const PAD_R = 36;
-  const PAD_T = 14;
-  const PAD_B = 22;
-
-  const freqToX = (hz) => plotRect.x + freqToNorm(Math.max(20, Math.min(20000, hz))) * plotRect.w;
-  const xToFreq = (px) => normToFreq(Math.max(0, Math.min(1, (px - plotRect.x) / Math.max(1, plotRect.w))));
-  const dbToY = (db) => {
-    const clamped = Math.max(-24, Math.min(24, db));
-    return plotRect.y + ((24 - clamped) / 48) * plotRect.h;
-  };
-  const yToDb = (py) => {
-    const t = Math.max(0, Math.min(1, (py - plotRect.y) / Math.max(1, plotRect.h)));
-    return 24 - t * 48;
-  };
-  const specDbToY = (db) => {
-    const clamped = Math.max(-60, Math.min(0, db));
-    return plotRect.y + ((0 - clamped) / 60) * plotRect.h;
-  };
+  const freqToX = (hz) => host.rule('eq_plot_x', hz, plotRect.x, plotRect.w);
+  const xToFreq = (px) => host.rule('eq_plot_freq', px, plotRect.x, plotRect.w);
+  const dbToY = (db) => host.rule('eq_plot_y', db, plotRect.y, plotRect.h);
+  const yToDb = (py) => host.rule('eq_plot_db', py, plotRect.y, plotRect.h);
+  const specDbToY = (db) => host.rule('eq_spec_y', db, plotRect.y, plotRect.h);
+  const AXIS = EQ_AXIS;
+  const binX = (i) => host.rule('eq_bin_x', i, plotRect.x, plotRect.w);
+  const BINS = host.rule('eq_bins');
 
   const getBandGeometry = (b) => {
     const enabled = pOn(bPid(b, 0));
@@ -2395,16 +2384,16 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const cx = freqToX(freq);
     const cy = enabled ? dbToY(gain) : dbToY(0);
     const wy = dbToY(host.rule('eq_band_tip_db', gain, dynGain));
-    const qHalfSpan = host.rule('eq_q_handle_dist', q);
-    return { enabled, freq, gain, q, dynGain, cx, cy, wy, qHalfSpan };
+    const qx = [host.rule('eq_q_handle_x', cx, q, 0), host.rule('eq_q_handle_x', cx, q, 1)];
+    return { enabled, freq, gain, q, dynGain, cx, cy, wy, qx };
   };
 
   const engageAutoListen = (freq, q) => {
     if (!listenSnapshot) {
       listenSnapshot = { prevActive: host.getParam(PID.autoListenActive) };
     }
-    setEqParam(PID.autoListenFreq, Math.max(20, Math.min(20000, freq)));
-    setEqParam(PID.autoListenQ, Math.max(0.5, Math.min(16.0, q)));
+    setEqParam(PID.autoListenFreq, host.rule('eq_listen_value', PID.autoListenFreq, freq));
+    setEqParam(PID.autoListenQ, host.rule('eq_listen_value', PID.autoListenQ, q));
     setEqParam(PID.autoListenActive, 1);
   };
 
@@ -2432,18 +2421,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const hitTest = (px, py, isCoarse) => {
-    const nodeR = isCoarse ? 26 : 22; // >= 22px touch-friendly hit radius
-    const handleR = isCoarse ? 18 : 14;
+    const touch = isCoarse ? 1 : 0;
+    const grabs = (x, y) => host.rule('eq_hit_handle', px, py, x, y, touch) === 1;
 
     // 1. Selected band's Q handlebars
     const sg = getBandGeometry(selectedBand);
     if (sg.enabled) {
-      if (Math.hypot(px - (sg.cx - sg.qHalfSpan), py - sg.cy) <= handleR) {
-        return { kind: 'qLeft', bandIdx: selectedBand };
-      }
-      if (Math.hypot(px - (sg.cx + sg.qHalfSpan), py - sg.cy) <= handleR) {
-        return { kind: 'qRight', bandIdx: selectedBand };
-      }
+      if (grabs(sg.qx[0], sg.cy)) return { kind: 'qLeft', bandIdx: selectedBand };
+      if (grabs(sg.qx[1], sg.cy)) return { kind: 'qRight', bandIdx: selectedBand };
     }
 
     // 2. Vertical dynamic whisker cap handles (enabled bands)
@@ -2451,10 +2436,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
       for (let b = 0; b < 7; b++) {
         if ((pass === 0) !== (b === selectedBand)) continue;
         const g = getBandGeometry(b);
-        if (!g.enabled || Math.abs(g.dynGain) < 0.25) continue;
-        if (Math.hypot(px - g.cx, py - g.wy) <= handleR) {
-          return { kind: 'whisker', bandIdx: b };
-        }
+        if (!g.enabled || !host.rule('eq_whisker', g.dynGain, 1)) continue;
+        if (grabs(g.cx, g.wy)) return { kind: 'whisker', bandIdx: b };
       }
     }
 
@@ -2466,17 +2449,15 @@ export function mountDynamicEqUi(container, host, modHooks) {
     order.sort((a, b) => {
       if (a === selectedBand) return -1;
       if (b === selectedBand) return 1;
-      const ae = pOn(bPid(a, 0)) ? 0 : 1;
-      const be = pOn(bPid(b, 0)) ? 0 : 1;
-      return ae - be;
+      return Number(pOn(bPid(b, 0))) - Number(pOn(bPid(a, 0)));
     });
     let bestBand = null;
-    let bestDist = nodeR;
+    let bestDist = 0;
     for (let i = 0; i < order.length; i++) {
       const b = order[i];
       const g = getBandGeometry(b);
-      const d = Math.hypot(px - g.cx, py - g.cy);
-      if (d <= bestDist) {
+      const d = host.rule('eq_hit_node', px, py, g.cx, g.cy, touch);
+      if (d >= 0 && (bestBand === null || d <= bestDist)) {
         bestDist = d;
         bestBand = b;
       }
@@ -2486,15 +2467,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
     }
 
     // 4. Crimson [HP] and [LP] vertical cut lines
-    const hpOn = pOn(PID.hpEnabled);
-    const lpOn = pOn(PID.lpEnabled);
-    const hpX = freqToX(host.getParam(PID.hpFreq));
-    const lpX = freqToX(host.getParam(PID.lpFreq));
-    if (hpOn && Math.abs(px - hpX) <= 16) return { kind: 'hp' };
-    if (lpOn && Math.abs(px - lpX) <= 16) return { kind: 'lp' };
-    if (!hpOn && Math.abs(px - hpX) <= 16 && py <= plotRect.y + 26) return { kind: 'hp' };
-    if (!lpOn && Math.abs(px - lpX) <= 16 && py <= plotRect.y + 26) return { kind: 'lp' };
-
+    const edge = (onId, freqId) => host.rule('eq_hit_edge', px, py, freqToX(host.getParam(freqId)), pOn(onId) ? 1 : 0, plotRect.y) === 1;
+    if (edge(PID.hpEnabled, PID.hpFreq)) return { kind: 'hp' };
+    if (edge(PID.lpEnabled, PID.lpFreq)) return { kind: 'lp' };
     return null;
   };
 
@@ -2596,16 +2571,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
     }
 
     if (dragState.kind === 'hp') {
-      const f = Math.max(16, Math.min(2000, xToFreq(px)));
-      setEqParam(PID.hpFreq, f);
+      setEqParam(PID.hpFreq, host.rule('eq_edge_drag_freq', PID.hpFreq, px, plotRect.x, plotRect.w));
       syncGraphToolbar();
       updateHud();
       drawCanvas();
       return;
     }
     if (dragState.kind === 'lp') {
-      const f = Math.max(200, Math.min(20000, xToFreq(px)));
-      setEqParam(PID.lpFreq, f);
+      setEqParam(PID.lpFreq, host.rule('eq_edge_drag_freq', PID.lpFreq, px, plotRect.x, plotRect.w));
       syncGraphToolbar();
       updateHud();
       drawCanvas();
@@ -2614,16 +2587,11 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
     const b = dragState.bandIdx;
     if (dragState.kind === 'qLeft' || dragState.kind === 'qRight') {
-      const cx = freqToX(host.getParam(bPid(b, 2)));
-      const dist = dragState.kind === 'qLeft' ? cx - px : px - cx;
-      const q = eqQFromDrag(dist);
+      const q = host.rule('eq_q_handle_drag', freqToX(host.getParam(bPid(b, 2))), px, dragState.kind === 'qLeft' ? 0 : 1);
       setEqParam(bPid(b, 4), q);
       if (listenSnapshot) engageAutoListen(host.getParam(bPid(b, 2)), q);
     } else if (dragState.kind === 'whisker' || dragState.shiftDyn || e.shiftKey) {
-      const gain = host.getParam(bPid(b, 3));
-      const targetDb = yToDb(py);
-      const dyn = Math.max(-24, Math.min(24, targetDb - gain));
-      setEqParam(bPid(b, 8), dyn);
+      setEqParam(bPid(b, 8), host.rule('eq_whisker_dyn', py, plotRect.y, plotRect.h, host.getParam(bPid(b, 3))));
       if (listenSnapshot) engageAutoListen(host.getParam(bPid(b, 2)), host.getParam(bPid(b, 4)));
     } else if (dragState.kind === 'band') {
       const freq = xToFreq(px);
@@ -2655,9 +2623,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     if (!pOn(bPid(b, 0))) return;
     e.preventDefault();
     selectedBand = b;
-    const q = host.getParam(bPid(b, 4));
-    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    host.setParam(bPid(b, 4), Math.max(0.1, Math.min(16.0, q * factor)));
+    host.eqQWheel(b, e.deltaY, e.timeStamp);
     syncBandsMatrix();
     syncBandInspector();
     updateHud();
@@ -2671,52 +2637,36 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const area = AREAS.find((a) => a.name === activeAreaPreset);
     if (!area || !area.rows.length) return;
     ctx.save();
-    if (area.kind === 1) {
-      const stripH = 10 + 8 * area.size;
-      const ky = area.top ? plotRect.y : plotRect.y + plotRect.h - stripH;
-      area.rows.forEach(([lo, hi, label, mark]) => {
-        const x0 = freqToX(Number(lo));
-        const x1 = freqToX(Number(hi));
-        const isBlack = mark === '1';
-        ctx.fillStyle = isBlack ? uiTint(UI_THEME.well, 0.72) : uiTint(UI_THEME.ink, 0.42);
-        ctx.fillRect(x0, ky, Math.max(1, x1 - x0), isBlack ? stripH * 0.65 : stripH);
+    area.rows.forEach(([lo, hi, label, mark], idx) => {
+      const black = area.kind === 1 && mark === '1';
+      const flags = (area.top ? 1 : 0) | (black ? 2 : 0);
+      const [x, y, w, fillH, lineH, lx, ly, shown, maxW] = Array.from({ length: 9 }, (_, k) => host.rule(
+        'eq_area_box', area.kind, area.size, flags, Number(lo), Number(hi), idx, plotRect.x, plotRect.y, plotRect.w, plotRect.h, k,
+      ));
+      if (area.kind === 1) {
+        ctx.fillStyle = black ? uiTint(UI_THEME.well, 0.72) : uiTint(UI_THEME.ink, 0.42);
+        ctx.fillRect(x, y, w, fillH);
         ctx.strokeStyle = uiTint(UI_THEME.well, 0.45);
         ctx.lineWidth = 0.7;
-        ctx.strokeRect(x0, ky, Math.max(1, x1 - x0), stripH);
-        if (label && (x1 - x0) >= 6) {
-          ctx.fillStyle = UI_THEME.well;
-          ctx.font = 'bold 9px sans-serif';
-          ctx.fillText(label, x0 + 2, ky + stripH - 4);
-        }
-      });
-    } else if (area.kind === 2) {
-      area.rows.forEach(([lo, hi, label], idx) => {
-        const x0 = freqToX(Number(lo));
-        const x1 = freqToX(Number(hi));
+        ctx.strokeRect(x, y, w, lineH);
+        ctx.fillStyle = UI_THEME.well;
+        ctx.font = 'bold 9px sans-serif';
+      } else if (area.kind === 2) {
         ctx.fillStyle = idx % 2 === 0 ? uiTint(UI_THEME.lav, 0.08) : uiTint(UI_THEME.mod, 0.07);
-        ctx.fillRect(x0, plotRect.y, x1 - x0, plotRect.h);
+        ctx.fillRect(x, y, w, fillH);
         ctx.fillStyle = uiTint(UI_THEME.ink, 0.72);
         ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(label, x0 + 4, plotRect.y + 16);
-      });
-    } else {
-      area.rows.forEach(([lo, hi, label, mark], idx) => {
-        const x0 = freqToX(Number(lo));
-        const x1 = freqToX(Number(hi));
-        const w = Math.max(2, x1 - x0);
+      } else {
         ctx.fillStyle = `rgba(${mark})`;
-        ctx.fillRect(x0, plotRect.y, w, plotRect.h);
+        ctx.fillRect(x, y, w, fillH);
         ctx.strokeStyle = uiTint(UI_THEME.ink, 0.22);
         ctx.lineWidth = 1;
-        ctx.strokeRect(x0, plotRect.y, w, plotRect.h);
+        ctx.strokeRect(x, y, w, lineH);
         ctx.fillStyle = uiTint(UI_THEME.ink, 0.86);
         ctx.font = 'bold 10px sans-serif';
-        const labelY = plotRect.y + 14 + (idx % 2) * 14;
-        if (w > 26) {
-          ctx.fillText(label, x0 + 4, labelY, w - 6);
-        }
-      });
-    }
+      }
+      if (label && shown) ctx.fillText(label, lx, ly, maxW);
+    });
     ctx.restore();
   };
 
@@ -2728,39 +2678,22 @@ export function mountDynamicEqUi(container, host, modHooks) {
     sonoCtx.drawImage(sonoCanvas, 1, 0, w - 1, h, 0, 0, w - 1, h);
     // Draw newest column at x = w - 1
     for (let py = 0; py < h; py++) {
-      const normX = 1 - py / (h - 1);
-      const bin = Math.min(127, Math.max(0, Math.round(normX * 127)));
-      const db = specBins[bin];
-      const mag = Math.max(0, Math.min(1, (db + 68) / 62));
-      let r = 20;
-      let g = 42;
-      let b = 60;
-      let a = mag * 0.82;
-      if (mag > 0.72) {
-        r = 250; g = Math.round(215 - (mag - 0.72) * 200); b = 70;
-      } else if (mag > 0.42) {
-        const t = (mag - 0.42) / 0.3;
-        r = Math.round(55 + t * 190); g = Math.round(145 + t * 65); b = Math.round(150 - t * 90);
-      } else if (mag > 0.12) {
-        const t = (mag - 0.12) / 0.3;
-        r = Math.round(25 + t * 30); g = Math.round(65 + t * 80); b = Math.round(105 + t * 45);
-      } else {
-        a = 0;
-      }
-      sonoCtx.fillStyle = `rgba(${r},${g},${b},${a.toFixed(2)})`;
+      sonoCtx.fillStyle = host.ruleText('eq_sono_color', specBins[host.rule('eq_sono_bin', py, h)]);
       sonoCtx.fillRect(w - 1, py, 1, 1);
     }
   };
 
-  const drawCurve128 = (ctx, bins, strokeStyle, fillStyle, baseY, lineWidth) => {
-    if (!bins || bins.length < 128) return;
-    ctx.beginPath();
-    for (let i = 0; i < 128; i++) {
-      const x = plotRect.x + (i / 127) * plotRect.w;
-      const y = dbToY(bins[i]);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+  const tracePath = (ctx, bins, toY) => {
+    for (let i = 0; i < BINS; i++) {
+      if (i === 0) ctx.moveTo(binX(i), toY(bins[i]));
+      else ctx.lineTo(binX(i), toY(bins[i]));
     }
+  };
+
+  const drawCurve128 = (ctx, bins, strokeStyle, fillStyle, baseY, lineWidth) => {
+    if (!bins || bins.length < BINS) return;
+    ctx.beginPath();
+    tracePath(ctx, bins, dbToY);
     if (fillStyle) {
       ctx.save();
       ctx.lineTo(plotRect.x + plotRect.w, baseY);
@@ -2770,12 +2703,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ctx.fill();
       ctx.restore();
       ctx.beginPath();
-      for (let i = 0; i < 128; i++) {
-        const x = plotRect.x + (i / 127) * plotRect.w;
-        const y = dbToY(bins[i]);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
+      tracePath(ctx, bins, dbToY);
     }
     if (strokeStyle) {
       ctx.strokeStyle = strokeStyle;
@@ -2793,12 +2721,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const cssH = canvas.height / dpr;
     if (cssW < 20 || cssH < 20) return;
 
-    plotRect = {
-      x: PAD_L,
-      y: PAD_T,
-      w: Math.max(40, cssW - PAD_L - PAD_R),
-      h: Math.max(40, cssH - PAD_T - PAD_B),
-    };
+    const [px0, py0, pw, ph] = [0, 1, 2, 3].map((k) => host.rule('eq_plot_rect', cssW, cssH, k));
+    plotRect = { x: px0, y: py0, w: pw, h: ph };
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -2831,39 +2755,34 @@ export function mountDynamicEqUi(container, host, modHooks) {
     drawAreasOverlay(ctx);
 
     // 4. Grid Lines
-    const dbTicks = [24, 18, 12, 6, 0, -6, -12, -18, -24];
-    dbTicks.forEach((db) => {
-      const y = dbToY(db);
+    const tickPx = (axis, i) => host.rule('eq_tick_px', axis, i, plotRect.x, plotRect.y, plotRect.w, plotRect.h);
+    for (let i = 0; i < host.rule('eq_tick_count', AXIS.GAIN); i++) {
+      const y = tickPx(AXIS.GAIN, i);
+      const major = host.rule('eq_tick_major', AXIS.GAIN, i) === 1;
       ctx.beginPath();
       ctx.moveTo(plotRect.x, y);
       ctx.lineTo(plotRect.x + plotRect.w, y);
-      ctx.strokeStyle = db === 0 ? uiTint(UI_THEME.ink, 0.1) : uiTint(UI_THEME.ink, 0.06);
-      ctx.lineWidth = db === 0 ? 1.4 : 1;
+      ctx.strokeStyle = major ? uiTint(UI_THEME.ink, 0.1) : uiTint(UI_THEME.ink, 0.06);
+      ctx.lineWidth = major ? 1.4 : 1;
       ctx.stroke();
-    });
+    }
 
-    const freqTicks = [20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 5000, 10000, 20000];
-    freqTicks.forEach((hz) => {
-      const x = freqToX(hz);
+    for (let i = 0; i < host.rule('eq_tick_count', AXIS.FREQ_GRID); i++) {
+      const x = tickPx(AXIS.FREQ_GRID, i);
       ctx.beginPath();
       ctx.moveTo(x, plotRect.y);
       ctx.lineTo(x, plotRect.y + plotRect.h);
       ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = 1;
       ctx.stroke();
-    });
+    }
 
     const tel = lastTelemetry || host.getTelemetry?.();
 
     // 5. Live FFT Spectrum
     if (analyzerOn && tel && tel.length >= TELE.len) {
       ctx.beginPath();
-      for (let i = 0; i < 128; i++) {
-        const x = plotRect.x + (i / 127) * plotRect.w;
-        const y = specDbToY(tel[TELE.spectrum + i]);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
+      tracePath(ctx, tel.subarray(TELE.spectrum, TELE.spectrum + BINS), specDbToY);
       if (fillOn) {
         ctx.save();
         ctx.lineTo(plotRect.x + plotRect.w, plotRect.y + plotRect.h);
@@ -2897,24 +2816,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
     if (tel && tel.length >= TELE.len) {
       if (on(tel[TELE.sourceHasData])) {
         ctx.beginPath();
-        for (let i = 0; i < 128; i++) {
-          const x = plotRect.x + (i / 127) * plotRect.w;
-          const y = specDbToY(tel[TELE.autoSource + i]);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
+        tracePath(ctx, tel.subarray(TELE.autoSource, TELE.autoSource + BINS), specDbToY);
         ctx.strokeStyle = UI_THEME.mod;
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
       if (on(tel[TELE.targetHasData])) {
         ctx.beginPath();
-        for (let i = 0; i < 128; i++) {
-          const x = plotRect.x + (i / 127) * plotRect.w;
-          const y = specDbToY(tel[TELE.autoTarget + i]);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
+        tracePath(ctx, tel.subarray(TELE.autoTarget, TELE.autoTarget + BINS), specDbToY);
         ctx.strokeStyle = UI_THEME.sig;
         ctx.lineWidth = 1.6;
         ctx.stroke();
@@ -2928,7 +2837,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       for (let b = 0; b < 7; b++) {
         if (!pOn(bPid(b, 0))) continue;
         const bCurve = host.getBandCurve(b);
-        if (!bCurve || bCurve.length < 128) continue;
+        if (!bCurve || bCurve.length < BINS) continue;
         const col = BAND_COLORS[b];
         ctx.save();
         ctx.globalAlpha = b === selectedBand ? 0.28 : 0.18;
@@ -2941,24 +2850,15 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
     // 8. Shaded Dynamic EQ Ribbon + 9. Black Composite Static EQ Curve
     if (tel && tel.length >= TELE.len) {
-      const staticSlice = tel.subarray(TELE.eqStatic, TELE.eqStatic + 128);
-      const dynSlice = tel.subarray(TELE.eqDynamic, TELE.eqDynamic + 128);
+      const staticSlice = tel.subarray(TELE.eqStatic, TELE.eqStatic + BINS);
+      const dynSlice = tel.subarray(TELE.eqDynamic, TELE.eqDynamic + BINS);
 
       ctx.save();
       ctx.globalAlpha = eqEnabled ? 1.0 : 0.35;
       // Ribbon between static & dynamic curves
       ctx.beginPath();
-      for (let i = 0; i < 128; i++) {
-        const x = plotRect.x + (i / 127) * plotRect.w;
-        const y = dbToY(staticSlice[i]);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      for (let i = 127; i >= 0; i--) {
-        const x = plotRect.x + (i / 127) * plotRect.w;
-        const y = dbToY(dynSlice[i]);
-        ctx.lineTo(x, y);
-      }
+      tracePath(ctx, staticSlice, dbToY);
+      for (let i = BINS - 1; i >= 0; i--) ctx.lineTo(binX(i), dbToY(dynSlice[i]));
       ctx.closePath();
       ctx.fillStyle = uiTint(UI_THEME.ink, 0.1);
       ctx.fill();
@@ -2975,10 +2875,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
         if (pOn(bPid(b, 0)) && pickIndex(bPid(b, 6)) > 0) splitChannels = true;
       }
       const rs = splitChannels && typeof host.getRsCurve === 'function' ? host.getRsCurve() : null;
-      if (rs && rs.length >= 256) {
+      if (rs && rs.length >= BINS * 2) {
         ctx.setLineDash([5, 3]);
-        drawCurve128(ctx, rs.subarray(128, 256), uiTint(UI_THEME.lav, 0.6), null, dbToY(0), 1.2);
-        drawCurve128(ctx, rs.subarray(0, 128), UI_THEME.lav, null, dbToY(0), 2.0);
+        drawCurve128(ctx, rs.subarray(BINS, BINS * 2), uiTint(UI_THEME.lav, 0.6), null, dbToY(0), 1.2);
+        drawCurve128(ctx, rs.subarray(0, BINS), UI_THEME.lav, null, dbToY(0), 2.0);
         ctx.setLineDash([]);
       }
       ctx.restore();
@@ -2996,16 +2896,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ctx.lineTo(x, plotRect.y + plotRect.h);
       ctx.stroke();
       ctx.setLineDash([]);
-      const bw = 26;
-      const bh = 15;
-      const bx = Math.max(plotRect.x + 2, Math.min(plotRect.x + plotRect.w - bw - 2, x - bw / 2));
+      const [bx, by, bw, bh, tx, ty] = [0, 1, 2, 3, 4, 5].map((k) => host.rule('eq_edge_tag', x, plotRect.x, plotRect.y, plotRect.w, plotRect.h, k));
       ctx.fillStyle = enabled ? UI_THEME.alert : uiTint(UI_THEME.modLo, 0.6);
-      ctx.fillRect(bx, plotRect.y + 3, bw, bh);
+      ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = UI_THEME.well;
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(tag, bx + bw / 2, plotRect.y + 3 + bh / 2);
+      ctx.fillText(tag, tx, ty);
       ctx.restore();
     };
     drawEdgeLine(pOn(PID.hpEnabled), host.getParam(PID.hpFreq), 'HP');
@@ -3041,7 +2939,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       // Pitch-tracked effective frequency tether
       if (tel && tel.length >= TELE.len) {
         const effFreq = tel[TELE.bandEffFreq + b];
-        if (effFreq >= 20 && Math.abs(effFreq - g.freq) > 1.5) {
+        if (host.rule('eq_tether', effFreq, g.freq)) {
           const ex = freqToX(effFreq);
           ctx.save();
           ctx.strokeStyle = col;
@@ -3060,7 +2958,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
 
       // Vertical dynamic whisker + draggable cap
-      if (Math.abs(g.dynGain) >= 0.15) {
+      if (host.rule('eq_whisker', g.dynGain, 0)) {
         ctx.save();
         ctx.strokeStyle = col;
         ctx.lineWidth = 2.2;
@@ -3073,11 +2971,12 @@ export function mountDynamicEqUi(container, host, modHooks) {
         ctx.fillStyle = UI_THEME.ink;
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.6;
+        ctx.translate(g.cx, g.wy);
         ctx.beginPath();
-        ctx.moveTo(g.cx, g.wy - 5);
-        ctx.lineTo(g.cx + 5, g.wy);
-        ctx.lineTo(g.cx, g.wy + 5);
-        ctx.lineTo(g.cx - 5, g.wy);
+        ctx.moveTo(0, -5);
+        ctx.lineTo(5, 0);
+        ctx.lineTo(0, 5);
+        ctx.lineTo(-5, 0);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
@@ -3086,7 +2985,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
       // Real-time dynamic movement dot
       if (tel && tel.length >= TELE.len) {
-        if (Math.abs(tel[TELE.bandDynGain + b]) >= 0.08) {
+        if (host.rule('eq_live_dot', tel[TELE.bandDynGain + b])) {
           const ly = dbToY(tel[TELE.bandLiveGain + b]);
           ctx.save();
           ctx.fillStyle = UI_THEME.ink;
@@ -3105,10 +3004,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
         ctx.strokeStyle = uiTint(UI_THEME.ink, 0.82);
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(g.cx - g.qHalfSpan, g.cy);
-        ctx.lineTo(g.cx + g.qHalfSpan, g.cy);
+        ctx.moveTo(g.qx[0], g.cy);
+        ctx.lineTo(g.qx[1], g.cy);
         ctx.stroke();
-        [g.cx - g.qHalfSpan, g.cx + g.qHalfSpan].forEach((qx) => {
+        g.qx.forEach((qx) => {
           ctx.fillStyle = UI_THEME.ink;
           ctx.strokeStyle = UI_THEME.well;
           ctx.lineWidth = 1.2;
@@ -3146,21 +3045,18 @@ export function mountDynamicEqUi(container, host, modHooks) {
     ctx.font = '10px sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    [24, 18, 12, 6, 0, -6, -12, -18, -24].forEach((db) => {
-      ctx.fillText(`${db > 0 ? '+' : ''}${db}`, plotRect.x - 4, dbToY(db));
-    });
-
+    const axisLabels = (axis) => {
+      for (let i = 0; i < host.rule('eq_tick_count', axis); i++) {
+        const at = (k) => host.rule('eq_tick_label_at', axis, i, plotRect.x, plotRect.y, plotRect.w, plotRect.h, k);
+        ctx.fillText(host.ruleText('eq_tick_label', axis, i), at(0), at(1));
+      }
+    };
+    axisLabels(AXIS.GAIN);
     ctx.textAlign = 'left';
-    [0, -10, -20, -30, -40, -50, -60].forEach((db) => {
-      ctx.fillText(String(db), plotRect.x + plotRect.w + 4, specDbToY(db));
-    });
-
+    axisLabels(AXIS.SPEC);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].forEach((hz) => {
-      const lbl = hz >= 1000 ? `${hz / 1000}k` : String(hz);
-      ctx.fillText(lbl, freqToX(hz), plotRect.y + plotRect.h + 5);
-    });
+    axisLabels(AXIS.FREQ_LABEL);
 
     ctx.restore();
   };
@@ -3171,7 +3067,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const gain = host.getParam(bPid(b, 3));
     const q = host.getParam(bPid(b, 4));
     const dyn = host.getParam(bPid(b, 8));
-    let txt = `Band ${b + 1}: ${fmtFreq(freq)} (${noteName(freq)}) | ${fmtDb(gain)} | Q ${q.toFixed(2)} | Dyn ${fmtDb(dyn)}`;
+    let txt = `Band ${b + 1}: ${fmtFreq(freq)} (${noteName(freq)}) | ${fmtDb(gain)} | Q ${sliderText(bPid(b, 4), q)} | Dyn ${fmtDb(dyn)}`;
     if (hoverInfo && !dragState) {
       txt += `   ·   Cursor: ${fmtFreq(hoverInfo.freq)} (${noteName(hoverInfo.freq)}) ${fmtDb(hoverInfo.db)}`;
     }
@@ -3401,13 +3297,13 @@ export function mountDynamicEqUi(container, host, modHooks) {
   // 9. Resize & Frame Rendering
   // ---------------------------------------------------------------------------
   const resize = () => {
-    const rect = canvasWrap.getBoundingClientRect();
+    const rect = uiBox(canvasWrap);
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const w = Math.max(200, Math.floor(rect.width));
-    const h = Math.max(180, Math.floor(rect.height));
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+    const w = host.rule('eq_canvas_px', rect.width, dpr, 0);
+    const h = host.rule('eq_canvas_px', rect.height, dpr, 1);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
     }
     drawCanvas();
   };
@@ -3438,26 +3334,25 @@ export function mountDynamicEqUi(container, host, modHooks) {
     eqTick = tick;
 
     // Update right-hand meters
-    const dbToPct = (db) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+    const dbToPct = (db) => host.rule('eq_meter_pct', db);
     const inL = linToDb(tel[TELE.meterInL]);
     const inR = linToDb(tel[TELE.meterInR]);
     const outL = linToDb(tel[TELE.meterOutL]);
     const outR = linToDb(tel[TELE.meterOutR]);
     meterIn.fills[0].style.height = `${dbToPct(inL)}%`;
     meterIn.fills[1].style.height = `${dbToPct(inR)}%`;
-    setText(meterIn.val, inL <= -60 && inR <= -60 ? '-inf' : Math.max(inL, inR).toFixed(1));
+    setText(meterIn.val, host.ruleText('eq_meter_text', inL, inR));
 
     meterOut.fills[0].style.height = `${dbToPct(outL)}%`;
     meterOut.fills[1].style.height = `${dbToPct(outR)}%`;
-    setText(meterOut.val, outL <= -60 && outR <= -60 ? '-inf' : Math.max(outL, outR).toFixed(1));
+    setText(meterOut.val, host.ruleText('eq_meter_text', outL, outR));
 
     const grDb = tel[TELE.totalGr];
-    meterGr.fills[0].style.height = `${Math.max(0, Math.min(100, (Math.abs(grDb) / 24) * 100))}%`;
-    setText(meterGr.val, `${grDb.toFixed(1)}`);
+    meterGr.fills[0].style.height = `${host.rule('eq_gr_pct', grDb)}%`;
+    setText(meterGr.val, host.ruleText('eq_gr_text', grDb));
 
     // Tracked Pitch readout
-    const pitchHz = tel[TELE.pitchHz];
-    const pitchText = pitchHz >= 20 ? `${pitchHz.toFixed(1)} Hz (${noteName(pitchHz)})` : '-- Hz';
+    const pitchText = host.ruleText('eq_pitch_text', tel[TELE.pitchHz]);
     setText(pitchBadge, `Pitch: ${pitchText}`);
     if (selectedModIdx !== null) {
       setText(modTrackedPitchReadout, `Tracked Pitch: ${pitchText}`);
@@ -3467,7 +3362,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     if (phoneMode || selectedInspectorTab === 'Dynamics') {
       const detDb = tel[TELE.bandDetLevel + selectedBand];
       detMeterFill.style.width = `${dbToPct(detDb)}%`;
-      setText(detMeterBox.valEl, detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`);
+      setText(detMeterBox.valEl, host.ruleText('eq_det_text', detDb));
     }
 
     // Auto-EQ recording LEDs & readiness
@@ -3531,17 +3426,17 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const pv = (k) => host.getParam(bPid(selectedBand, k));
 
     const cBand = mkCard('eq-band', 'Band', true, () => {
-      const type = FILTER_NAMES[Math.round(pv(1))] || '';
-      return `${bandName()} · ${type} · ${fmtFreq(pv(2))} · ${fmtDb(pv(3))} · Q ${pv(4).toFixed(2)}`;
+      const type = FILTER_NAMES[pickIndex(bPid(selectedBand, 1))] || '';
+      return `${bandName()} · ${type} · ${fmtFreq(pv(2))} · ${fmtDb(pv(3))} · Q ${sliderText(bPid(selectedBand, 4), pv(4))}`;
     });
     const cDyn = mkCard('eq-dynamics', 'Dynamics', false, () => (
       `${bandName()} · ${on(pv(7)) ? 'On' : 'Off'} · ${fmtDb(pv(8))} · thr ${fmtThresh(pv(9))} · atk ${fmtMs(pv(11))} · rel ${fmtMs(pv(12))}`
     ));
     const cHarm = mkCard('eq-harmonics', 'Harmonics', false, () => (
-      `${bandName()} · depth ${(pv(25) * 100).toFixed(0)}% · ${Math.round(pv(28))} harm`
+      `${bandName()} · depth ${sliderText(bPid(selectedBand, 25), pv(25))} · ${sliderText(bPid(selectedBand, 28), pv(28))} harm`
     ));
     const cGlobal = mkCard('eq-global', 'Global / Output', false, () => (
-      `${pOn(PID.enabled) ? 'Active' : 'Bypassed'} · mix ${(host.getParam(PID.dryWet) * 100).toFixed(0)}% · in ${fmtDb(host.getParam(PID.inputGain))} · out ${fmtDb(host.getParam(PID.outputGain))}`
+      `${pOn(PID.enabled) ? 'Active' : 'Bypassed'} · mix ${sliderText(PID.dryWet, host.getParam(PID.dryWet))} · in ${fmtDb(host.getParam(PID.inputGain))} · out ${fmtDb(host.getParam(PID.outputGain))}`
     ));
     const cView = mkCard('eq-view', 'Graph & tools', false, () => (
       `${analyzerOn ? 'Analyzer on' : 'Analyzer off'} · ${activeAreaPreset}`
@@ -3594,8 +3489,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       const sel = chipEls[selectedBand];
       if (sel && chips.clientWidth) {
-        const want = sel.offsetLeft - (chips.clientWidth - sel.offsetWidth) / 2;
-        if (Math.abs(chips.scrollLeft - want) > 1) chips.scrollLeft = Math.max(0, want);
+        const to = host.rule('eq_chip_scroll', sel.offsetLeft, sel.offsetWidth, chips.clientWidth, chips.scrollLeft);
+        if (to >= 0) chips.scrollLeft = to;
       }
     };
 
@@ -3651,19 +3546,18 @@ export function mountDynamicEqUi(container, host, modHooks) {
       const cs = getComputedStyle(el);
       if (cs.display === 'contents' || cs.display === 'none' || (cs.position !== 'sticky' && cs.position !== 'fixed')) return;
       const r = el.getBoundingClientRect();
-      if (r.height <= 0 || r.top > vh / 2) return;
-      top = Math.max(top, (parseFloat(cs.top) || 0) + r.height);
+      top = eqChromeTop(top, cs.top, r.top, r.height, vh);
     });
     document.querySelectorAll('.keyboard-dock, .nav-groups').forEach((el) => {
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.position !== 'fixed') return;
       const r = el.getBoundingClientRect();
-      if (r.height > 0 && r.top > vh / 2) bottom = Math.min(bottom, r.top);
+      bottom = host.rule('eq_chrome_bottom', bottom, r.top, r.height, vh);
     });
-    const h = Math.max(200, bottom - top);
-    root.style.setProperty('--meq-top', `${Math.round(top)}px`);
-    root.style.setProperty('--meq-pane-h', `${Math.round(h)}px`);
-    root.style.setProperty('--meq-stage-h', `${Math.round(stage.offsetHeight)}px`);
+    const px = (v) => host.ruleText('eq_px_text', v);
+    root.style.setProperty('--meq-top', px(top));
+    root.style.setProperty('--meq-pane-h', px(host.rule('eq_pane_h', top, bottom)));
+    root.style.setProperty('--meq-stage-h', px(stage.offsetHeight));
   };
 
   const applyPhoneMode = () => {

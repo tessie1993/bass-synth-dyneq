@@ -293,6 +293,7 @@ export const rustKnobKey = (key, flags) => {
   return { code: _aeEx.knob_key(len, flags), dir: _aeEx.knob_key_dir(len, flags) };
 };
 export const KNOB_GESTURE = rustIds('KNOB_GESTURE');
+export const EQ_AXIS = rustIds('EQ_AXIS');
 export const knobTargetEnv = (env, field) => _aeEx.knob_target_env(env >>> 0, field >>> 0);
 export const knobTargetLfoRate = (lfo) => _aeEx.knob_target_lfo_rate(lfo >>> 0);
 // Keyboard wheels: WHEEL ids, and where the thumb sits for a reported value (0 top, 1 bottom)

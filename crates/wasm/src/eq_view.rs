@@ -216,6 +216,11 @@ pub extern "C" fn eq_q_handle_x(cx: f32, q: f32, side: u32) -> f32 {
 }
 
 #[no_mangle]
+pub extern "C" fn eq_q_handle_drag(cx: f32, px: f32, side: u32) -> f32 {
+    v::q_handle_drag(cx, px, side)
+}
+
+#[no_mangle]
 pub extern "C" fn eq_edge_drag_freq(id: u32, px: f32, x0: f32, w: f32) -> f32 {
     v::edge_drag_freq(id, px, x0, w)
 }
@@ -381,6 +386,7 @@ mod tests {
         assert_eq!(eq_hit_edge(0.0, 500.0, 10.0, 1, 0.0), 1);
         assert_eq!((eq_whisker(0.2, 1), eq_live_dot(0.1), eq_tether(30.0, 20.0)), (0, 1, 1));
         assert!(eq_q_handle_x(100.0, 1.0, 1) > 100.0);
+        assert_eq!(eq_q_handle_drag(100.0, 100.0, 1), 16.0);
         assert_eq!(eq_edge_drag_freq(413, 0.0, 0.0, 100.0), 20.0);
         assert_eq!(eq_whisker_dyn(0.0, 0.0, 100.0, 20.0), 4.0);
         assert_eq!(eq_listen_value(420, 99.0), 16.0);
