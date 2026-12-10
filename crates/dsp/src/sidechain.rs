@@ -481,6 +481,7 @@ pub struct RackSc {
     pub mb_duck: [f32; 3],
     /// The matrix drove a sidechain param last block.
     pub modded: bool,
+    pub hist: crate::sc_history::ScHistory,
 }
 
 impl Default for RackSc {
@@ -532,6 +533,7 @@ impl RackSc {
             mb_env: [0.0; 3],
             mb_duck: [1.0; 3],
             modded: false,
+            hist: crate::sc_history::ScHistory::new(),
         }
     }
 
@@ -728,6 +730,7 @@ impl crate::BassSynthEngine {
             t[1] = 20.0 * u.meter.max(1e-6).log10();
             t[2] = u.pos + if u.flash > 0.0 { 2.0 } else { 0.0 };
         }
+        sc.hist.write_telemetry(dst);
     }
 }
 
