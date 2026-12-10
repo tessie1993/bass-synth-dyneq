@@ -5,6 +5,7 @@
 use crate::shell::{jstr, put_shell};
 use crate::WasmHost;
 use bass_synth_dsp::filter::{write_curve_db, CURVE_BINS, FILTER_MENU_ORDER};
+use bass_synth_dsp::knob::GESTURE_KEY;
 use bass_synth_dsp::matrix::slot_field_id;
 use bass_synth_dsp::pages_view::{self as pv, Drags};
 use bass_synth_dsp::param_meta::meta;
@@ -80,6 +81,12 @@ pub extern "C" fn pages_filter_param(f: u32, slot: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn pages_enable_param(c: u32) -> u32 {
     pv::channel_enable_param(c)
+}
+
+/// Mixer channel of filter `f`: after the sources.
+#[no_mangle]
+pub extern "C" fn pages_filter_channel(f: u32) -> u32 {
+    bass_synth_dsp::mixer::NUM_MIX_SOURCES as u32 + f.min(1)
 }
 
 #[no_mangle]
@@ -217,7 +224,8 @@ pub unsafe extern "C" fn engine_pages_filter1_route(ptr: *mut WasmHost, i: u32, 
 }
 
 /// A gesture (`KNOB_GESTURE`) on page control `kind` (`PAGE_CONTROL`) of param `id` at page time `event_ms`: `pos`
-/// px along the control (up or right growing; KEY: the direction), `size` its length in px. 1 when it queued a value.
+/// the pointer's page px (x on a slider, y on a fader or bend; KEY: the direction), `size` the control's length in px.
+/// 1 when it queued a value.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn engine_pages_control(
@@ -231,7 +239,21 @@ pub unsafe extern "C" fn engine_pages_control(
     event_ms: f64,
 ) -> u32 {
     let e = &mut (*ptr).engine;
+    let pos = along(kind, gesture, pos);
     DRAGS.with(|d| e.page_control_input(&mut d.borrow_mut(), kind, id, gesture, flags, pos, size, event_ms) as u32)
+}
+
+/// A page y grows downwards; a fader or bend grows upwards.
+fn along(kind: u32, gesture: u32, pos: f64) -> f64 {
+    let vertical = matches!(
+        pv::Control::from_u32(kind),
+        Some(pv::Control::Fader | pv::Control::Bend)
+    );
+    if vertical && gesture != GESTURE_KEY {
+        -pos
+    } else {
+        pos
+    }
 }
 
 /// Flips whether channel `c` feeds filter `f`.
@@ -331,7 +353,7 @@ mod tests {
     use super::*;
     use crate::shell::shell_text_ptr;
     use crate::{engine_create, engine_destroy, engine_get_param, engine_inputs_flush, engine_set_param};
-    use bass_synth_dsp::knob::{FLAG_SHIFT, GESTURE_DRAG, GESTURE_KEY, GESTURE_PRESS, GESTURE_RELEASE};
+    use bass_synth_dsp::knob::{FLAG_SHIFT, GESTURE_DRAG, GESTURE_PRESS, GESTURE_RELEASE};
 
     fn ui_text(n: usize) -> String {
         unsafe { String::from_utf8_lossy(core::slice::from_raw_parts(crate::ui_law::ui_text_ptr(), n)).into_owned() }
@@ -355,6 +377,7 @@ mod tests {
         assert_eq!(pages_readout(9, 0.5), 0);
         assert_eq!(pages_filter_param(1, 3), 193);
         assert_eq!(pages_enable_param(5), 180);
+        assert_eq!(pages_enable_param(pages_filter_channel(1)), 190);
         assert_eq!((pages_is_on(0.5), pages_is_on(0.2)), (1, 0));
         assert_eq!(pages_menu_index(2.5), 3);
         let first = FILTER_MENU_ORDER[0];
@@ -405,7 +428,7 @@ mod tests {
         let id = slot_field_id(0, 6);
         unsafe {
             assert_eq!(engine_pages_control(e, 2, id, GESTURE_PRESS, 0, 0.0, 0.0, f64::NAN), 0);
-            assert_eq!(engine_pages_control(e, 2, id, GESTURE_DRAG, 0, 45.0, 0.0, f64::NAN), 1);
+            assert_eq!(engine_pages_control(e, 2, id, GESTURE_DRAG, 0, -45.0, 0.0, f64::NAN), 1);
             engine_inputs_flush(e);
             assert_eq!(engine_get_param(e, id), 0.5);
             engine_pages_control(e, 2, id, GESTURE_RELEASE, 0, 0.0, 0.0, f64::NAN);
@@ -420,6 +443,9 @@ mod tests {
             );
             engine_inputs_flush(e);
             assert!((engine_get_param(e, id) - 0.45).abs() < 1e-6);
+            assert_eq!(along(0, GESTURE_DRAG, 5.0), -5.0, "a fader grows upwards");
+            assert_eq!(along(1, GESTURE_DRAG, 5.0), 5.0);
+            assert_eq!(along(2, GESTURE_KEY, 1.0), 1.0);
             engine_pages_filter_pad(e, 0, 0.0, 0.0, 100.0, 50.0, f64::NAN);
             engine_pages_filter1_route(e, 0, f64::NAN);
             engine_inputs_flush(e);
