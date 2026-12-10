@@ -1848,11 +1848,14 @@ export class WebAudioHost {
   }
 
   // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from Rust.
+  // From the page model when this wasm has the ui_ exports, so the knobs draw at once; else asked of the engine.
   envKnobParam(env, field) {
+    if (this._ex && this._ex.ui_env_knob_param) return this._ex.ui_env_knob_param(this._model, env >>> 0, field >>> 0);
     return this._num('env_knob_param', [env >>> 0, field >>> 0], 0);
   }
 
   envKnobGet(env, field) {
+    if (this._ex && this._ex.ui_env_knob_get) return this._ex.ui_env_knob_get(this._model, env >>> 0, field >>> 0);
     return this._num('env_knob_get', [env >>> 0, field >>> 0], 0);
   }
 
@@ -1863,6 +1866,7 @@ export class WebAudioHost {
 
   envKnobReadout(env, field, pos, levelDb) {
     const args = [env >>> 0, field >>> 0, Number(pos), levelDb ? 1 : 0];
+    if (this._ex && this._ex.ui_env_knob_readout) return _aeUiText(this._ex.ui_env_knob_readout(this._model, ...args));
     return this._read(`envReadout:${args}`, [_aeCall('env_knob_readout', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
   }
 

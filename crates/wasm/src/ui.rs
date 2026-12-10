@@ -282,6 +282,57 @@ mod tests {
     }
 
     #[test]
+    fn the_page_shows_each_envelope_knob_the_engine_would() {
+        use crate::env::{
+            env_knob_get, env_knob_param, env_knob_readout, ui_env_knob_get, ui_env_knob_param, ui_env_knob_readout,
+        };
+        use crate::ui_law::ui_text_ptr;
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            let m = ui_create();
+            for (id, v) in [
+                (200, 37.0),
+                (202, 820.0),
+                (203, 0.42),
+                (214, 1300.0),
+                (4600, 0.25),
+                (4612, 1.0),
+                (4615, 9.0),
+            ] {
+                engine_set_param(e, id, v);
+            }
+            sync(e, h, m, 0);
+            let text = |n: usize| String::from_utf8(core::slice::from_raw_parts(ui_text_ptr(), n).to_vec()).unwrap();
+            for env in 0..4 {
+                for field in 0..8 {
+                    assert_eq!(
+                        ui_env_knob_param(m, env, field),
+                        env_knob_param(e, env, field),
+                        "env {env} field {field}"
+                    );
+                    let pos = env_knob_get(e, env, field);
+                    assert_eq!(ui_env_knob_get(m, env, field), pos, "env {env} field {field}");
+                    for db in 0..2 {
+                        let want = {
+                            let n = env_knob_readout(e, env, field, pos, db);
+                            String::from_utf8((&(*e).text)[..n].to_vec()).unwrap()
+                        };
+                        assert_eq!(
+                            text(ui_env_knob_readout(m, env, field, pos, db)),
+                            want,
+                            "env {env} field {field}"
+                        );
+                    }
+                }
+            }
+            ui_destroy(m);
+            hist_destroy(h);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
     fn the_model_follows_the_engine_through_the_exports() {
         unsafe {
             let e = engine_create(48_000.0);
