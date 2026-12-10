@@ -542,7 +542,8 @@ pub fn smooth_curve(input: &[f32; SPEC_BINS], smoothness_pct: f32) -> [f32; SPEC
 /// Correction from `target` toward `source`, matched only where the target holds content (within
 /// 48 dB of its peak, full weight within 36 dB) and level-aligned on the target's energy, so the
 /// loudest region (a bass fundamental) keeps its level and empty bands are not boosted.
-/// A silent target falls back to the source shape against the mean level.
+/// Boosts are capped by how far a band sits below the peak. A silent target falls back to the
+/// source shape against the mean level.
 fn match_residual(target: &[f32; SPEC_BINS], source: &[f32; SPEC_BINS]) -> [f32; SPEC_BINS] {
     let mut residual = [0.0_f32; SPEC_BINS];
     let peak = target[4..SPEC_BINS - 4].iter().fold(-96.0_f32, |m, &v| m.max(v));
@@ -564,7 +565,8 @@ fn match_residual(target: &[f32; SPEC_BINS], source: &[f32; SPEC_BINS]) -> [f32;
     }
     let offset = num / den.max(1e-9);
     for i in 0..SPEC_BINS {
-        residual[i] = ((source[i] - target[i] + offset) * weight[i]).clamp(-18.0, 18.0);
+        let lift = (12.0 - 0.375 * (peak - target[i] - 12.0)).clamp(0.0, 12.0);
+        residual[i] = ((source[i] - target[i] + offset) * weight[i]).clamp(-18.0, lift);
     }
     residual
 }

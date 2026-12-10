@@ -400,3 +400,25 @@ fn equalize_keeps_a_bass_fundamental_and_leaves_empty_bands_alone() {
         }
     }
 }
+
+#[test]
+fn equalize_lifts_weak_bands_of_the_input_only_a_little() {
+    for profile in 0..5 {
+        let mut eq = quiet_eq();
+        bass_note_target(&mut eq);
+        eq.analyzer.load_source_profile(profile);
+        eq.trigger_auto_eq(0);
+        let t = eq.analyzer.target_db;
+        let peak = t.iter().fold(-96.0_f32, |m, &v| m.max(v));
+        for i in 0..SPEC_BINS {
+            if t[i] < peak - 24.0 {
+                let g = eq.static_curve_db[i];
+                assert!(
+                    g < 8.0,
+                    "profile {profile}: bin {i} sits {} dB under the peak but is lifted {g} dB",
+                    peak - t[i]
+                );
+            }
+        }
+    }
+}
