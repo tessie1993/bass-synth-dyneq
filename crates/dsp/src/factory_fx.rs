@@ -1,7 +1,9 @@
 //! Factory FX rack presets: each one is a full rack state (modules, buses, order, module
 //! params, sidechain) given as the param values that differ from the rack defaults.
 
+use crate::fx::slots::{in_rack, kind_ids, rack_order};
 use crate::fx::{FxParams, DEFAULT_FX_ORDER, FX2, FX_EXT};
+use crate::fx_rack::fx_bypass_id;
 use crate::sidechain::{SC_DEFS, SC_ID_BASE, SC_MODULES, SC_STRIDE};
 use crate::BassSynthEngine;
 
@@ -62,6 +64,46 @@ const OWNED_RANGES: [(u32, u32); 7] = [
 ];
 
 impl BassSynthEngine {
+    /// The preset's modules onto `bus` alone, in the preset's order, whatever bus the preset puts them on.
+    /// The bus is emptied first; the other buses keep their modules, and a module running on one of them
+    /// comes in as a copy (without its sidechain).
+    pub fn apply_fx_rack_preset_on_bus(&mut self, index: usize, bus: u8) {
+        let Some(p) = fx_rack_preset(index) else { return };
+        let bus = bus.min(crate::fx_rack::FX_BUSES - 1);
+        let mut t = FxParams::default();
+        for &(a, b) in &OWNED_RANGES {
+            for id in a..=b {
+                t.set_id(id, fx_rack_default(id));
+            }
+        }
+        for &(id, v) in p.params {
+            t.set_id(id, v);
+        }
+        let preset_value = |id: u32| p.params.iter().rev().find(|e| e.0 == id).map_or(fx_rack_default(id), |e| e.1);
+        self.fx_bus_clear(bus);
+        let sr = self.sample_rate;
+        for m in rack_order(&t).into_iter().filter(|&m| in_rack(&t, m)) {
+            let mi = m as usize;
+            if self.fx_in_rack(mi) {
+                let now = self.fx_params;
+                self.fx.slots.add_copy_with(&now, m, bus, t, sr);
+                continue;
+            }
+            for id in kind_ids(m) {
+                if let Some(v) = t.get_id(id) {
+                    self.set_param(id, v);
+                }
+            }
+            if mi < SC_MODULES {
+                for id in (0..SC_STRIDE as u32).map(|k| SC_ID_BASE + (mi * SC_STRIDE) as u32 + k) {
+                    self.set_param(id, preset_value(id));
+                }
+            }
+            self.fx_rack_add(mi, bus);
+            self.set_param(fx_bypass_id(mi), t.get_id(fx_bypass_id(mi)).unwrap_or(0.0));
+        }
+    }
+
     pub(crate) fn fx_rack_reset_owned(&mut self) {
         self.fx.slots.clear();
         for &(a, b) in &OWNED_RANGES {

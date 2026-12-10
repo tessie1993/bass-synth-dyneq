@@ -1838,7 +1838,7 @@ export class WebAudioHost {
 
   applyFactoryPreset(kind, index, arg = 0) {
     if (kind === 1) return this._replace('engine_filter_preset_apply', [index >>> 0, arg >>> 0]);
-    return this._replace('engine_fx_preset_apply', [index >>> 0]);
+    return this._replace('engine_fx_preset_apply', [index >>> 0, arg >>> 0]);
   }
 
   factoryList(kind) {
