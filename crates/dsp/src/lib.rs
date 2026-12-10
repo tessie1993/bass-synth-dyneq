@@ -3772,6 +3772,12 @@ impl BassSynthEngine {
             .preview_frame(bank, frame.min(self.wt_lib.frames(bank) - 1), out);
     }
 
+    /// Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank`, harmonics 1..=`out.len()`.
+    pub fn wavetable_harmonics(&self, bank: usize, frame: usize, out: &mut [f32]) {
+        self.wt_lib
+            .frame_levels(bank, frame.min(self.wt_lib.frames(bank) - 1), out);
+    }
+
     /// Frames of wavetable bank `bank` as it plays now (16, or an imported table's own count).
     pub fn wavetable_frames(&self, bank: usize) -> usize {
         self.wt_lib.frames(bank)

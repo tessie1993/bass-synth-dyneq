@@ -1416,7 +1416,16 @@ export function mountSynthUi(container, host) {
       openSheet({ title: `${oscLabels[o]} · IMPORT WAVETABLE`, content: menu });
     };
     impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
-    impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
+    impBtn('FFT', 'Draw the harmonics of the user wavetable; from another table it starts from that table', async () => {
+      const bank = host.getParam(pBank) | 0;
+      if ((host.getParam(pMode) | 0) === 0 && bank !== 8) {
+        const last = host.getWavetableView(bank, 0).frames - 1;
+        const [a, b] = await Promise.all([host.getWavetableHarmonics(bank, 0, FFT_BINS), host.getWavetableHarmonics(bank, last, FFT_BINS)]);
+        if (a && b) {
+          harmA.set(a);
+          harmB.set(b);
+        }
+      }
       host.pushUndo();
       host.setParam(pMode, 0, false);
       host.setParam(pBank, 8, false);

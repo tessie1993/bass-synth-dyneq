@@ -161,6 +161,17 @@ pub unsafe extern "C" fn engine_wt_morph(ptr: *mut WasmHost, bank: u32) -> u32 {
     host.engine.wt_lib.morph(bank as usize)
 }
 
+/// Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank` as it plays now: harmonics
+/// 1..=`n` (at most `WT_HARMONICS`) into the ext PCM buffer; returns how many.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_harmonics(ptr: *mut WasmHost, bank: u32, frame: u32, n: u32) -> usize {
+    let host = &mut *ptr;
+    let n = (n as usize).min(crate::WT_HARMONICS);
+    host.engine
+        .wavetable_harmonics(bank as usize, frame as usize, &mut host.ext_pcm[..n]);
+    n
+}
+
 /// Frames wavetable bank `bank` was made from (fewer than it plays when a morph filled it).
 #[no_mangle]
 pub unsafe extern "C" fn engine_wt_real_frames(ptr: *mut WasmHost, bank: u32) -> u32 {
