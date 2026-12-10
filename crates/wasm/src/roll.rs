@@ -3,6 +3,7 @@
 
 use crate::clips::SeqHost;
 use bass_synth_dsp::clip::CLIP_NOTES;
+use bass_synth_dsp::param_ids::seq;
 use bass_synth_dsp::roll::{self, Fx, Roll, RollNote, SNAPS};
 use bass_synth_dsp::seqbank::SLOTS;
 use bass_synth_dsp::tool_table::{ToolState, TOOLS};
@@ -36,6 +37,34 @@ fn effects(h: &mut SeqHost, fx: Fx) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn roll_size(h: *mut SeqHost, w: f64, height: f64, len16: f64) {
     (*h).roll.roll.set_size(w, height, len16);
+}
+
+/// The clip's start offset parameter in sixteenths; call with `roll_size`.
+#[no_mangle]
+pub unsafe extern "C" fn roll_offset(h: *mut SeqHost, off16: f64) {
+    (*h).roll.roll.set_offset(off16);
+}
+
+/// After `FX_MARKS`: the clip parameters the ruler marks set, as [param id, value] pairs in nums; returns their length.
+#[no_mangle]
+pub unsafe extern "C" fn roll_marks_out(h: *mut SeqHost) -> u32 {
+    let h = &mut *h;
+    let [len16, off16] = h.roll.roll.marks();
+    let v = [
+        seq::CLIP_LENGTH as f64,
+        len16 as f64,
+        seq::CLIP_OFFSET as f64,
+        off16 as f64,
+    ];
+    h.put_nums(v)
+}
+
+/// Ruler draw data (`Roll::ruler`) into nums; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn roll_ruler(h: *mut SeqHost) -> u32 {
+    let h = &mut *h;
+    h.roll.roll.ruler(&mut h.nums);
+    h.nums.len() as u32
 }
 
 /// Takes the notes of the active clip slot; returns their count.
@@ -437,7 +466,7 @@ mod tests {
     use super::*;
     use crate::clips::{seq_bank_load, seq_host_create, seq_host_destroy, seq_notes_live, seq_result, seq_state};
     use bass_synth_dsp::miditools::TOOL_TRANSPOSE;
-    use bass_synth_dsp::roll::{FX_AUDITION, FX_COMMIT, VIEW_HEAD};
+    use bass_synth_dsp::roll::{FX_AUDITION, FX_COMMIT, FX_MARKS, FX_MARKS_FIRST, RULER_HEAD, RULER_ITEM, VIEW_HEAD};
 
     fn hr<'a>(h: *mut SeqHost) -> &'a mut SeqHost {
         unsafe { &mut *h }
@@ -510,6 +539,26 @@ mod tests {
             assert_eq!(mt_keep(h), 1);
             assert_eq!(hr(h).banks.active_clip().notes[0].p, 60);
             assert_eq!(mt_seed(h, 2, 0.25), 250_000.0);
+            seq_host_destroy(h);
+        }
+    }
+
+    #[test]
+    fn dragging_the_offset_marker_hands_the_clip_parameters_to_write() {
+        unsafe {
+            let h = seq_host_create();
+            seq_bank_load(h, 1, 2, 0);
+            roll_size(h, 360.0, 400.0, 16.0);
+            roll_offset(h, 0.0);
+            roll_fit(h, 0, 0);
+            assert_eq!(roll_ruler(h) as usize, RULER_HEAD + 2 * RULER_ITEM);
+            assert_eq!(roll_down(h, 1, 42.0, 20.0, 0), 0);
+            assert_eq!(roll_move(h, 1, 122.0, 20.0), FX_MARKS | FX_MARKS_FIRST);
+            assert_eq!(seq_result(h, 1), 4.0);
+            assert_eq!(roll_marks_out(h), 4);
+            let ids = [seq::CLIP_LENGTH as f64, 16.0, seq::CLIP_OFFSET as f64, 4.0];
+            assert_eq!(&hr(h).nums[..4], &ids);
+            roll_up(h, 1, 122.0, 20.0, 1);
             seq_host_destroy(h);
         }
     }
