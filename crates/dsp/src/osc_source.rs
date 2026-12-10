@@ -67,6 +67,14 @@ impl BassSynthEngine {
         }
     }
 
+    /// The user sample the page decoded into oscillator `o`'s own sample bank: a sample mode, that bank, enabled.
+    pub fn osc_select_user_sample(&mut self, o: usize) {
+        self.osc_keep_sample_mode(o);
+        self.set_param(smp_id(o, K_PACK_SMP), 0.0);
+        self.set_param(osc_id(o, 2), (SAMPLE_FACTORY_BANKS + o as u32) as f32);
+        self.set_param(osc_id(o, 0), 1.0);
+    }
+
     pub fn osc_select_pack_wavetable(&mut self, o: usize, id: u32) {
         self.set_param(smp_id(o, K_PACK_WT), id as f32);
         self.set_param(osc_id(o, 1), 0.0);

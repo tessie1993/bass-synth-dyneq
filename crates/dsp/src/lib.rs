@@ -70,6 +70,7 @@ pub mod seqlog;
 pub mod sidechain;
 pub mod smooth;
 pub mod spectral;
+pub mod synth_view;
 pub mod telemetry;
 pub mod tool_table;
 pub mod tuning;
@@ -1012,6 +1013,8 @@ pub struct BassSynthEngine {
     pub lfo_tails: [modulation::LfoTail; NUM_LFOS],
     pub env_vis: [f32; NUM_ENVS],
     pub active_preset: usize,
+    /// The ENV panel's graph view (`synth_view::EnvView`).
+    pub env_view: synth_view::EnvView,
     pub current_step: usize,
     pub preview: preview::Preview,
     pub notices: notice::ParamNotices,
@@ -1129,6 +1132,7 @@ impl BassSynthEngine {
             lfo_tails: [modulation::LfoTail::default(); NUM_LFOS],
             env_vis: [0.0; NUM_ENVS],
             active_preset: 0,
+            env_view: synth_view::EnvView::default(),
             current_step: 0,
             preview: preview::Preview::default(),
             notices: notice::ParamNotices::default(),
