@@ -1608,7 +1608,7 @@ mod tests {
         for (id, v) in b.slot_pairs(KIND_CLIP) {
             e.set_param(id, v);
         }
-        assert_eq!(e.clip_params.length, CLIP_MAX_SIXTEENTHS);
+        assert_eq!(e.params.clip_params.length, CLIP_MAX_SIXTEENTHS);
         e.set_param(1930, 400.0);
         assert_eq!(e.get_param(1930), 256.0);
         e.set_param(1930, 256.0);

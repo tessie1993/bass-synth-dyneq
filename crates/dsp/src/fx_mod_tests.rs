@@ -107,7 +107,7 @@ fn every_fx_destination_moves_its_effective_value() {
     setup.extend([(2140, 1.0), (2070, 1.0), (2058, 0.3), (2060, 0.3)]);
     for &id in &ids {
         let mut e = engine(&setup);
-        let base = *e.fx_params.mod_target(id).unwrap();
+        let base = *e.params.fx_params.mod_target(id).unwrap();
         route(&mut e, 0, 4.0, id, 1.0);
         e.note_on(45, 1.0);
         let (mut l, mut r) = ([0.0_f32; BLOCK], [0.0_f32; BLOCK]);

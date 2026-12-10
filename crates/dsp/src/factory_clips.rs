@@ -881,19 +881,19 @@ mod tests {
             let c = factory_clip(i).unwrap();
             assert!(e.load_factory_clip(i, 5));
             assert_eq!(e.get_param(1930), c.len16 as f32);
-            let loaded: Vec<ClipNote> = e.clip.notes.iter().copied().filter(|n| n.len > 0).collect();
+            let loaded: Vec<ClipNote> = e.params.clip_pattern.notes.iter().copied().filter(|n| n.len > 0).collect();
             assert_eq!(loaded, c.clip_notes(5), "{}", c.name);
             assert_eq!(loaded[0].pitch as i32, c.root as i32 + c.notes[0].off as i32 + if c.drum { 0 } else { 5 });
             if i >= CORE_COUNT && i % 9 != 0 {
                 continue;
             }
             let mut clip = Clip::default();
-            clip.notes = e.clip.notes;
-            let p = crate::clip::ClipParams { length: c.len16 as u16, launch_quant: 0, swing: 0.0, ..e.clip_params };
+            let pat = e.params.clip_pattern;
+            let p = crate::clip::ClipParams { length: c.len16 as u16, launch_quant: 0, swing: 0.0, ..e.params.clip_params };
             clip.set_transport(true, &p, false);
             let (mut rng, mut out, mut ons) = (Rng::new(1), ClipOut::default(), 0);
             for s in 0..c.len16 as usize * 2 * 3000 - 1 {
-                clip.tick(&p, 120.0, 48_000.0, s as f64 / 24_000.0, &mut rng, &mut out);
+                clip.tick(&p, &pat, 120.0, 48_000.0, s as f64 / 24_000.0, &mut rng, &mut out);
                 ons += out.n_on;
             }
             assert_eq!(ons, c.notes.len(), "{}", c.name);

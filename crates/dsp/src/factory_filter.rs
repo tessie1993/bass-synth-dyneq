@@ -77,13 +77,13 @@ impl BassSynthEngine {
         }
         let dest = base + 2;
         let (ei, esrc, li, lsrc) = filter_mod_sources(f);
-        for s in self.mod_slots.iter_mut() {
+        for s in self.params.mod_slots.iter_mut() {
             if s.dest == dest && (s.source == esrc || s.source == lsrc) {
                 *s = ModSlot::default();
             }
         }
         if let Some(e) = p.env {
-            let ep = &mut self.env_params[ei];
+            let ep = &mut self.params.env_params[ei];
             ep.attack_ms = e.a.clamp(0.5, 5000.0);
             ep.hold_ms = 0.0;
             ep.decay_ms = e.d.clamp(5.0, 8000.0);
@@ -95,7 +95,7 @@ impl BassSynthEngine {
             self.add_filter_route(esrc, dest, e.amount, false);
         }
         if let Some(l) = p.lfo {
-            let lp = &mut self.lfo_params[li];
+            let lp = &mut self.params.lfo_params[li];
             lp.mode = LfoMode::Normal;
             lp.shape = l.shape.min(13);
             lp.trig = LfoTrig::Retrig;
@@ -120,7 +120,7 @@ impl BassSynthEngine {
         if amount == 0.0 {
             return;
         }
-        if let Some(s) = self.mod_slots.iter_mut().find(|s| s.source == ModSource::None && s.dest == 0) {
+        if let Some(s) = self.params.mod_slots.iter_mut().find(|s| s.source == ModSource::None && s.dest == 0) {
             *s = ModSlot::to(src, dest, amount.clamp(-1.0, 1.0), bipolar);
         }
     }

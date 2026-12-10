@@ -2,7 +2,7 @@
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText, wheelSourceId, NAV, KB_BAR_LABELS } from './web-audio.js';
+import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText, wheelSourceId, NAV, KB_BAR_LABELS, WHEEL, wheelThumb } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { SEQ_ID } from './seq-data.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive, onLayoutReset } from './ui-shell.js';
@@ -63,13 +63,12 @@ export function mountKeyboardBar(container, host, modHooks) {
 
   const glideKnob = createKnob(voiceGrp, {
     label: 'GLIDE',
+    host,
     paramId: PARAM_ID.GLIDE_MS,
-    value: host.getParam(PARAM_ID.GLIDE_MS),
     size: 36,
     color: UI_THEME.sig,
     onReset: () => host.resetParam(PARAM_ID.GLIDE_MS),
     onStart: () => host.editBegin(),
-    onChange: (v) => host.setParam(PARAM_ID.GLIDE_MS, v, false),
     onEnd: () => host.editEnd(),
   });
 
@@ -651,8 +650,9 @@ export function mountKeyboardBar(container, host, modHooks) {
   };
   kbPrefs.keys = sq('kb_key_count', kbPrefs.keys, 0);
 
-  // Pitch wheel (springs back) with up / down range, and mod wheel (stays where it is left)
-  const makeWheel = (cls, label, onValue, spring) => {
+  // Pitch wheel (springs back) with up / down range, and mod wheel (stays where it is left). The Rust engine sets the
+  // wheel from the pointer; the thumb draws the value it reports.
+  const makeWheel = (cls, label, wheel, id) => {
     const w = document.createElement('div');
     w.className = 'kb-wheel ' + cls;
     w.style.touchAction = 'none';
@@ -664,53 +664,45 @@ export function mountKeyboardBar(container, host, modHooks) {
     thumb.className = 'kb-wheel-thumb';
     w.appendChild(thumb);
     let active = null;
-    const lo = spring ? -1 : 0;
-    const show = (v) => {
-      const t = (v - lo) / (1 - lo);
-      thumb.style.top = `calc(${(1 - t).toFixed(4)} * (100% - 14px))`;
-      w.setAttribute('aria-valuenow', v.toFixed(2));
+    let track = null;
+    const show = () => {
+      const v = host.getParam(id);
+      thumb.style.top = `calc(${wheelThumb(wheel, v)} * (100% - 14px))`;
+      w.setAttribute('aria-valuenow', String(v));
     };
-    const fromEvent = (e) => {
-      const r = w.getBoundingClientRect();
-      const t = 1 - Math.max(0, Math.min(1, (e.clientY - r.top - 6) / Math.max(1, r.height - 12)));
-      return lo + t * (1 - lo);
-    };
+    const send = (e, release) => host.wheelInput(wheel, release, e.clientY, track.top, track.height, e.timeStamp);
     w.addEventListener('pointerdown', (e) => {
       if (active !== null) return;
       e.preventDefault();
       active = e.pointerId;
+      track = w.getBoundingClientRect();
       try {
         w.setPointerCapture(e.pointerId);
       } catch (_) {}
-      const v = fromEvent(e);
-      show(v);
-      onValue(v);
+      send(e, false);
     });
     w.addEventListener('pointermove', (e) => {
       if (active !== e.pointerId) return;
       e.preventDefault();
-      const v = fromEvent(e);
-      show(v);
-      onValue(v);
+      send(e, false);
     });
     const release = (e) => {
       if (active !== e.pointerId) return;
       active = null;
-      if (spring) {
-        show(0);
-        onValue(0);
-      }
+      send(e, true);
     };
     w.addEventListener('pointerup', release);
     w.addEventListener('pointercancel', release);
-    show(spring ? 0 : 0);
-    return { el: w, show, busy: () => active !== null };
+    host.on('param', (p) => {
+      if (p === id) show();
+    });
+    host.on('refresh', show);
+    show();
+    return { el: w };
   };
   // With no Mod Wheel row the Rust engine opens Filter 1's cutoff from the wheel
-  const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => host.setParam(SEQ_ID.PITCH_WHEEL, v, false), true);
-  const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', (v) => {
-    host.setParam(PARAM_ID.MOD_WHEEL, v, false);
-  }, false);
+  const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', WHEEL.PITCH, SEQ_ID.PITCH_WHEEL);
+  const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', WHEEL.MOD, PARAM_ID.MOD_WHEEL);
   // The tab above the strip is the wheel as a source: drag it onto a control, or arm it and tap one
   const modStack = document.createElement('div');
   modStack.className = 'kb-wheel-stack';
@@ -935,7 +927,7 @@ export function mountKeyboardBar(container, host, modHooks) {
           let count = 0;
           access.inputs.forEach((input) => {
             count++;
-            input.onmidimessage = (ev) => host.handleMidiMessage(ev.data);
+            input.onmidimessage = (ev) => host.handleMidiMessage(ev.data, ev.timeStamp);
           });
           midiBadge.textContent = count > 0 ? `MIDI (${count})` : 'MIDI READY';
           midiBadge.classList.toggle('is-active', count > 0);
@@ -959,15 +951,13 @@ export function mountKeyboardBar(container, host, modHooks) {
     legatoBtn.classList.toggle('is-active', host.getParam(PARAM_ID.LEGATO) >= 0.5);
     alwaysBtn.classList.toggle('is-active', host.getParam(PARAM_ID.PORTA_ALWAYS) >= 0.5);
 
-    glideKnob.setValue(host.getParam(PARAM_ID.GLIDE_MS));
-    if (!pitchWheel.busy()) pitchWheel.show(gp(SEQ_ID.PITCH_WHEEL));
+    glideKnob.refresh();
     rangePaint.forEach((f) => f());
     holdBtn.classList.toggle('is-active', holdOn());
     holdBtn.setAttribute('aria-pressed', holdOn() ? 'true' : 'false');
     syncTune();
     keySel.value = String(gp(SEQ_ID.KB_KEY));
     scaleSel.value = String(gp(SEQ_ID.KB_SCALE));
-    if (!modWheel.busy()) modWheel.show(gp(PARAM_ID.MOD_WHEEL));
 
     const playing = host.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
     playBtn.textContent = playing ? '■' : '▶';
@@ -1021,8 +1011,8 @@ export function mountKeyboardBar(container, host, modHooks) {
   });
   const SYNC_IDS = new Set([
     PARAM_ID.MONO, PARAM_ID.LEGATO, PARAM_ID.PORTA_ALWAYS, PARAM_ID.GLIDE_MS, PARAM_ID.PITCH_BEND_ST, PARAM_ID.PATTERN_PLAY,
-    PARAM_ID.MOD_WHEEL, PARAM_ID.BPM, SEQ_ID.KB_TRANSPOSE, SEQ_ID.KB_KEY, SEQ_ID.KB_SCALE, SEQ_ID.BEND_UP, SEQ_ID.BEND_DOWN,
-    SEQ_ID.PITCH_WHEEL, SEQ_ID.KB_HOLD, SEQ_ID.CLIP_ON, SEQ_ID.ARP_ON, SEQ_ID.SWING, SEQ_ID.SWING_DIV, SEQ_ID.ARP_LATCH,
+    PARAM_ID.BPM, SEQ_ID.KB_TRANSPOSE, SEQ_ID.KB_KEY, SEQ_ID.KB_SCALE, SEQ_ID.BEND_UP, SEQ_ID.BEND_DOWN,
+    SEQ_ID.KB_HOLD, SEQ_ID.CLIP_ON, SEQ_ID.ARP_ON, SEQ_ID.SWING, SEQ_ID.SWING_DIV, SEQ_ID.ARP_LATCH,
   ]);
   host.on('param', (id) => {
     if (SYNC_IDS.has(id)) syncAll();

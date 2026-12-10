@@ -23,7 +23,7 @@ pub struct RecHost {
 }
 
 fn synth_state(h: &mut RecHost, e: &WasmHost) {
-    h.t.set_synth(e.engine.bpm as f64, e.engine.get_param(PATTERN_PARAM) >= 0.5);
+    h.t.set_synth(e.engine.params.bpm as f64, e.engine.get_param(PATTERN_PARAM) >= 0.5);
 }
 
 fn apply_synth(h: &mut RecHost, e: &mut WasmHost) {
@@ -453,7 +453,7 @@ mod tests {
             let r = rec_open(e, 256);
             let bpm = {
                 let h = &*e;
-                h.engine.bpm as f64
+                h.engine.params.bpm as f64
             };
             assert_eq!(rec_record(r, e, 0.0, 2, 1.0, 0xFFFF_FFF0), 1);
             let blocks = (beat_frame(1.0, bpm, 48_000.0) as usize).div_ceil(B);

@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod assets;
+mod audition;
 mod clip_rec;
 mod clips;
 mod conv;
@@ -25,6 +26,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod param_input;
 mod phone_nav;
 mod preset_browser;
 
@@ -34,6 +36,7 @@ use bass_synth_dsp::BassSynthEngine;
 
 mod capture;
 mod eq_areas;
+mod eq_view;
 mod matrix;
 mod mod_assign;
 mod notices;
@@ -54,7 +57,7 @@ mod seq_text;
 
 mod history;
 mod snapshot;
-mod ui;
+mod views;
 
 #[cfg(feature = "rec")]
 mod rec;
@@ -72,7 +75,7 @@ const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
 const SAMPLE_VIEW_LEN: usize = 1536;
 const FILTER_CURVE_LEN: usize = 2 * bass_synth_dsp::filter::CURVE_BINS;
-const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
+pub(crate) const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
 /// Most harmonics per frame `engine_wavetable_additive` reads.
 const WT_HARMONICS: usize = wavetable::WT_SIZE / 2;
 const SEQ_LOG_FLOATS: usize = bass_synth_dsp::seqlog::SEQ_LOG_LEN * bass_synth_dsp::seqlog::SEQ_EVENT_FLOATS;
@@ -133,13 +136,57 @@ pub unsafe extern "C" fn engine_destroy(ptr: *mut WasmHost) {
     }
 }
 
+/// Renders a block of `frames` samples; each queued input applies at its sample (`render_inputs`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
+    let WasmHost {
+        engine,
+        capture,
+        out_l,
+        out_r,
+        telemetry,
+        ..
+    } = &mut *ptr;
+    engine.render_inputs(frames.min(MAX_BLOCK), telemetry, |e, r| {
+        e.process_captured(capture, &mut out_l[r.clone()], &mut out_r[r])
+    });
+    engine.write_telemetry(telemetry);
+}
+
+/// Sets param `id` now, with the telemetry it moves.
+pub(crate) fn set_param(host: &mut WasmHost, id: u32, val: f32) {
+    host.engine.set_param_reporting(id, val, &mut host.telemetry);
+}
+
+/// Counts `frames` rendered samples: 1 when the worklet's next report to the page is due (`report_due`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_report_due(ptr: *mut WasmHost, frames: usize) -> u32 {
+    (*ptr).engine.report_due(frames) as u32
+}
+
+/// Sample the block about to render starts at (the worklet's `currentFrame`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_clock(ptr: *mut WasmHost, frame: f64) {
+    (*ptr).engine.set_clock(frame);
+}
+
+/// The page's output timestamp: audio-context time `context_s` was output at performance time `perf_ms`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_time_ref(ptr: *mut WasmHost, context_s: f64, perf_ms: f64) {
+    (*ptr).engine.set_time_ref(context_s, perf_ms);
+}
+
+/// Applies every queued input now (while the audio is off no block renders them).
+#[no_mangle]
+pub unsafe extern "C" fn engine_inputs_flush(ptr: *mut WasmHost) {
     let host = &mut *ptr;
-    let n = frames.min(MAX_BLOCK);
-    host.engine
-        .process_captured(&mut host.capture, &mut host.out_l[..n], &mut host.out_r[..n]);
-    host.engine.write_telemetry(&mut host.telemetry);
+    host.engine.flush_inputs(&mut host.telemetry);
+}
+
+/// A key of the page's keyboard at page time `event_ms` (`key_input`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_key(ptr: *mut WasmHost, note: u32, on: u32, vel: f32, event_ms: f64) {
+    (*ptr).engine.key_input((note & 0x7F) as u8, on != 0, vel, event_ms);
 }
 
 #[no_mangle]
@@ -282,7 +329,18 @@ pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, 
 /// at its own speed.
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_sample_at(ptr: *mut WasmHost, slot: u32, len: usize, rate: f32) {
-    engine_load_user_sample(ptr, slot, len, sample_cycles(len.min(USER_PCM_MAX), rate));
+    engine_load_user_sample(
+        ptr,
+        slot,
+        len,
+        bass_synth_dsp::resample::sample_cycles(len.min(USER_PCM_MAX), rate),
+    );
+}
+
+/// User sample `slot` silent: what a missing content sample plays.
+#[no_mangle]
+pub unsafe extern "C" fn engine_silence_user_sample(ptr: *mut WasmHost, slot: u32) {
+    (*ptr).engine.silence_user_sample(slot as usize);
 }
 
 /// Noise sample for the NOISE oscillator's Sample type from the source PCM buffer
@@ -296,7 +354,8 @@ pub unsafe extern "C" fn engine_load_noise_sample(ptr: *mut WasmHost, frames: us
         .min(host.pcm_in.len() / chans);
     let (left, rest) = host.pcm_in.split_at(n);
     let right = if chans == 2 { &rest[..n] } else { &[][..] };
-    host.engine.load_noise_asset(left, right, rate);
+    host.engine
+        .load_noise_asset(left, right, bass_synth_dsp::resample::recording_rate(rate));
 }
 
 /// Tuning-file offsets (semitones, MIDI notes 0..127) from the ext PCM buffer; `len` below 128 clears.
@@ -309,10 +368,6 @@ pub unsafe extern "C" fn engine_set_tuning(ptr: *mut WasmHost, len: usize) {
 }
 
 /// Periods of C2 (MIDI 36) in `len` samples at `rate` Hz.
-fn sample_cycles(len: usize, rate: f32) -> f32 {
-    65.40639 * len as f32 / rate.max(1.0)
-}
-
 /// Longest user sample the PCM buffer can carry (the analyzer limit stays `engine_ext_pcm_max`).
 #[no_mangle]
 pub extern "C" fn engine_user_pcm_max() -> usize {
@@ -446,23 +501,6 @@ pub unsafe extern "C" fn engine_wavetable_fallback(ptr: *mut WasmHost) -> usize 
     WT_TABLE_LEN
 }
 
-/// Band-limited preview of the 16 x 1024 table in the ext PCM buffer at `hz` for `seconds`,
-/// rendered at `sample_rate` over it; returns its length.
-#[no_mangle]
-pub unsafe extern "C" fn engine_wavetable_audition(
-    ptr: *mut WasmHost,
-    sample_rate: f32,
-    hz: f32,
-    seconds: f32,
-) -> usize {
-    let host = &mut *ptr;
-    let table = host.ext_pcm[..WT_TABLE_LEN].to_vec();
-    let out = wavetable::render_audition(&table, sample_rate, hz, seconds);
-    let n = out.len().min(USER_PCM_MAX);
-    host.ext_pcm[..n].copy_from_slice(&out[..n]);
-    n
-}
-
 /// Writes LFO `lfo`'s graph blob (on, grid x, grid y, n, then x/y/curve triples) to the ext PCM buffer; returns its length.
 #[no_mangle]
 pub unsafe extern "C" fn engine_get_lfo_graph(ptr: *mut WasmHost, lfo: u32) -> usize {
@@ -480,16 +518,9 @@ pub unsafe extern "C" fn engine_set_lfo_graph(ptr: *mut WasmHost, lfo: u32, len:
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_note_on(ptr: *mut WasmHost, note: u32, vel: f32) {
-    (*ptr).engine.note_on((note & 0x7F) as u8, key_velocity(vel));
-}
-
-/// Velocity of a note played on the page: 0.85 unless one is given, never below 0.05.
-fn key_velocity(vel: f32) -> f32 {
-    if vel > 0.0 {
-        vel.clamp(0.05, 1.0)
-    } else {
-        0.85
-    }
+    (*ptr)
+        .engine
+        .note_on((note & 0x7F) as u8, bass_synth_dsp::keyboard::key_velocity(vel));
 }
 
 #[no_mangle]
@@ -509,11 +540,16 @@ pub unsafe extern "C" fn engine_all_notes_off(ptr: *mut WasmHost) {
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_set_param(ptr: *mut WasmHost, id: u32, val: f32) {
-    let host = &mut *ptr;
-    host.engine.set_param(id, val);
-    if id >= 400 {
-        host.engine.write_telemetry(&mut host.telemetry);
-    }
+    set_param(&mut *ptr, id, val);
+}
+
+/// Param `id` to `val` (a value from a Rust law: parsed text, a table entry) at page time `event_ms`, applied at
+/// its sample.
+#[no_mangle]
+pub unsafe extern "C" fn engine_param_at(ptr: *mut WasmHost, id: u32, val: f32, event_ms: f64) {
+    (*ptr)
+        .engine
+        .input_at(event_ms, bass_synth_dsp::midi_map::MidiAction::Param { id, value: val });
 }
 
 #[no_mangle]
@@ -747,13 +783,6 @@ pub unsafe extern "C" fn engine_preview_write(ptr: *mut WasmHost, offset: u32, l
     host.engine.preview.write(offset as usize, &host.ext_pcm[..n]) as u32
 }
 
-/// Plays the preview once from its start at its own rate.
-#[no_mangle]
-pub unsafe extern "C" fn engine_preview_start(ptr: *mut WasmHost, gain: f32) {
-    let g = if gain.is_finite() { gain.clamp(0.0, 4.0) } else { 1.0 };
-    (*ptr).engine.preview.start(g);
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn engine_preview_stop(ptr: *mut WasmHost) {
     (*ptr).engine.preview.stop();
@@ -842,18 +871,165 @@ mod tests {
 
     #[test]
     fn page_notes_get_a_playable_velocity() {
-        assert_eq!(key_velocity(0.0), 0.85);
-        assert_eq!(key_velocity(f32::NAN), 0.85);
-        assert_eq!(key_velocity(0.01), 0.05);
-        assert_eq!(key_velocity(0.6), 0.6);
-        assert_eq!(key_velocity(3.0), 1.0);
+        assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.0), 0.85);
+        assert_eq!(bass_synth_dsp::keyboard::key_velocity(f32::NAN), 0.85);
+        assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.01), 0.05);
+        assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.6), 0.6);
+        assert_eq!(bass_synth_dsp::keyboard::key_velocity(3.0), 1.0);
+    }
+
+    use bass_synth_dsp::midi_map::MidiAction;
+
+    /// An engine playing a note, a few blocks in.
+    unsafe fn playing() -> *mut WasmHost {
+        let e = engine_create(48_000.0);
+        engine_init_patch(e);
+        engine_note_on(e, 36, 0.9);
+        for _ in 0..4 {
+            engine_process(e, 128);
+        }
+        e
+    }
+
+    unsafe fn out(e: *const WasmHost, n: usize) -> Vec<f32> {
+        let mut v = core::slice::from_raw_parts(engine_out_l_ptr(e), n).to_vec();
+        v.extend_from_slice(core::slice::from_raw_parts(engine_out_r_ptr(e), n));
+        v
+    }
+
+    /// The reference: the block rendered in two halves by hand around `apply`.
+    unsafe fn halves(k: usize, apply: impl FnOnce(*mut WasmHost)) -> Vec<f32> {
+        let e = playing();
+        engine_process(e, k);
+        let mut l = core::slice::from_raw_parts(engine_out_l_ptr(e), k).to_vec();
+        let mut r = core::slice::from_raw_parts(engine_out_r_ptr(e), k).to_vec();
+        apply(e);
+        engine_process(e, 128 - k);
+        l.extend_from_slice(core::slice::from_raw_parts(engine_out_l_ptr(e), 128 - k));
+        r.extend_from_slice(core::slice::from_raw_parts(engine_out_r_ptr(e), 128 - k));
+        engine_destroy(e);
+        l.extend(r);
+        l
     }
 
     #[test]
-    fn a_sample_counts_its_c2_periods() {
-        assert!((sample_cycles(48_000, 48_000.0) - 65.40639).abs() < 1e-4);
-        assert!((sample_cycles(24_000, 48_000.0) - 32.703195).abs() < 1e-4);
-        assert!(sample_cycles(64, 0.0).is_finite());
+    fn an_input_lands_exactly_at_its_sample() {
+        unsafe {
+            let e = playing();
+            let start = (*e).engine.inputs.clock;
+            assert_eq!(start, 512);
+            (*e).engine
+                .queue_input(start + 37, MidiAction::Param { id: 0, value: 0.0 });
+            engine_process(e, 128);
+            let got = out(e, 128);
+            assert_eq!(got, halves(37, |h| engine_set_param(h, 0, 0.0)));
+            let plain = playing();
+            engine_process(plain, 128);
+            let none = out(plain, 128);
+            assert_ne!(
+                got[37..128],
+                none[37..128],
+                "the input changed the sound from its sample on"
+            );
+            assert_eq!((*e).engine.inputs.clock, 640);
+            assert!((*e).engine.inputs.queue.is_empty());
+            engine_destroy(e);
+            engine_destroy(plain);
+        }
+    }
+
+    #[test]
+    fn a_note_lands_at_its_sample_too() {
+        unsafe {
+            let e = playing();
+            let start = (*e).engine.inputs.clock;
+            let note = MidiAction::NoteOn {
+                note: 48,
+                velocity: 1.0,
+            };
+            (*e).engine.queue_input(start + 64, note);
+            engine_process(e, 128);
+            assert_eq!(out(e, 128), halves(64, |h| (*h).engine.apply_input(note)));
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn late_and_out_of_order_inputs_clamp() {
+        unsafe {
+            let e = playing();
+            (*e).engine.queue_input(3, MidiAction::Param { id: 0, value: 0.2 });
+            engine_process(e, 128);
+            assert_eq!(
+                out(e, 128),
+                halves(0, |h| engine_set_param(h, 0, 0.2)),
+                "late: sample 0"
+            );
+            engine_destroy(e);
+
+            let e = playing();
+            let start = (*e).engine.inputs.clock;
+            (*e).engine
+                .queue_input(start + 50, MidiAction::Param { id: 0, value: 0.3 });
+            (*e).engine
+                .queue_input(start + 20, MidiAction::Param { id: 0, value: 0.1 });
+            engine_process(e, 128);
+            let want = halves(50, |h| {
+                engine_set_param(h, 0, 0.3);
+                engine_set_param(h, 0, 0.1);
+            });
+            assert_eq!(out(e, 128), want, "out of order: after the input made before it");
+            assert_eq!(engine_get_param(e, 0), 0.1);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn page_times_map_to_samples_through_the_time_ref() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            assert_eq!((*e).engine.input_frame(5.0), 0, "no time ref: the next block");
+            engine_clock(e, 4096.0);
+            assert_eq!((*e).engine.input_frame(f64::NAN), 4096);
+            engine_time_ref(e, 1.0, 2000.0);
+            assert_eq!(
+                (*e).engine.input_frame(2010.0),
+                48_480 + bass_synth_dsp::params::SCHEDULE_DELAY
+            );
+            engine_time_ref(e, f64::NAN, 2000.0);
+            assert_eq!((*e).engine.input_frame(2010.0), 4096);
+            engine_param_at(e, 1800, 0.75, f64::NAN);
+            assert_eq!(engine_get_param(e, 1800), 0.0, "queued, not applied");
+            engine_inputs_flush(e);
+            assert_eq!(engine_get_param(e, 1800), 0.75);
+            engine_key(e, 40, 1, 0.0, f64::NAN);
+            engine_key(e, 40, 0, -1.0, f64::NAN);
+            assert_eq!((*e).engine.inputs.queue.len(), 2);
+            engine_process(e, 128);
+            assert!((*e).engine.inputs.queue.is_empty());
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn only_eq_params_rewrite_telemetry() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let t = bass_synth_dsp::telemetry::METER_OUT_L;
+            (&mut (*e).telemetry)[t] = 123.0;
+            (&mut (*e).telemetry)[bass_synth_dsp::telemetry::EQ_STATIC + 40] = 99.0;
+            engine_set_param(e, 1500, 1.0);
+            engine_set_param(e, 1800, 0.5);
+            assert_eq!((&(*e).telemetry)[t], 123.0);
+            assert_eq!((&(*e).telemetry)[bass_synth_dsp::telemetry::EQ_STATIC + 40], 99.0);
+            engine_set_param(e, 503, 6.0);
+            assert_eq!((&(*e).telemetry)[t], 123.0, "an EQ param writes only the EQ curves");
+            assert_eq!(
+                (&(*e).telemetry)[bass_synth_dsp::telemetry::EQ_STATIC + 40],
+                (*e).engine.eq.static_curve_db[40]
+            );
+            engine_destroy(e);
+        }
     }
 
     #[test]

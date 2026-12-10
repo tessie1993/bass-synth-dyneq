@@ -282,10 +282,20 @@ export const rustWte = {
   view: (w, h) => _aeMem(_aeEx, Float32Array, _aeEx.wte_out_ptr(), _aeEx.wte_view(w, h) * _aeStride('DISPLAY_ITEM')).slice(),
 };
 
-// Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
+// Rotary knobs (crates/wasm/src/knob.rs): the page side holds the pointer and dial law by handle, rustKnob(op, ...)
+// calls knob_<op>; the value lives in the Rust engine (WebAudioHost.knobInput), the dial draws the reported value.
 export const rustKnob = (op, ...args) => _aeEx[`knob_${op}`](...args);
-export const rustKnobView = (h) => _aeShellJson(_aeEx.knob_view(h));
-export const rustKnobKey = (h, key, flags) => _aeEx.knob_key(h, _aePutUiText(key), flags);
+export const rustKnobView = (h, value) => _aeShellJson(_aeEx.knob_view(h, Number(value)));
+export const rustKnobKey = (key, flags) => {
+  const len = _aePutUiText(key);
+  return { code: _aeEx.knob_key(len, flags), dir: _aeEx.knob_key_dir(len, flags) };
+};
+export const KNOB_GESTURE = rustIds('KNOB_GESTURE');
+export const knobTargetEnv = (env, field) => _aeEx.knob_target_env(env >>> 0, field >>> 0);
+export const knobTargetLfoRate = (lfo) => _aeEx.knob_target_lfo_rate(lfo >>> 0);
+// Keyboard wheels: WHEEL ids, and where the thumb sits for a reported value (0 top, 1 bottom)
+export const WHEEL = rustIds('WHEEL');
+export const wheelThumb = (wheel, v) => _aeEx.wheel_thumb(wheel >>> 0, Number(v));
 
 // The preset browser the Rust side holds (crates/wasm/src/preset_browser.rs): rustPb(op, ...) calls pb_<op>; text
 // goes through its own input buffer and comes back in the shell text buffer.
@@ -326,6 +336,8 @@ const _AE_COUNT = rustIds('COUNT');
 const _AE_SIZE = rustIds('SIZE');
 const _AE_PARAM_ID = rustIds('PARAM_ID');
 const _AE_GESTURE = rustIds('GESTURE');
+// Head fields of the Rust engine's param report
+const _AE_SNAP = rustIds('SNAP');
 
 // Float records of the Rust engine's buffers, read and written by the field names of their layout (ui_tables.rs).
 const _aeStride = (layout) => rustLayout(layout).length;
@@ -398,7 +410,7 @@ function _aeSame(a, b) {
 export class WebAudioHost {
   constructor() {
     this._ready = false;
-    this._sampleRate = 44100;
+    this._sampleRate = 0;
     this._presetIndex = 0;
     this._userPresetName = null;
     // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot preset (factory 0)
@@ -406,9 +418,10 @@ export class WebAudioHost {
     this._wasmByteLength = 0;
     this._wasmBytes = null;
 
-    // Main-thread wasm exports (no Rust engine here) and the page model
+    // Main-thread wasm exports: laws, tables and views, with no Rust engine and no param value here
     this._ex = null;
-    this._model = 0;
+    // The Rust engine's last param report (engine_params_snapshot): read-only, drawn from, written by no page code
+    this._snap = new Float32Array(0);
 
     this._ctx = null;
     this._node = null;
@@ -531,7 +544,6 @@ export class WebAudioHost {
     this._telemetry = new Float32Array(TELE.len);
     this._bandCurves = Array.from({ length: _AE_SIZE.EQ_BANDS }, () => new Float32Array(_AE_SIZE.CURVE_BINS));
     this._rsCurve = new Float32Array(2 * _AE_SIZE.CURVE_BINS);
-    this._model = this._ex.ui_create();
     await this._startWorklet();
     this._applyMatrixFlags();
     this._midiRestore();
@@ -563,7 +575,7 @@ export class WebAudioHost {
     ctx.suspend().catch(() => {});
     ctx.addEventListener('statechange', () => this._emit('status', this.getStatus()));
     this._ctx = ctx;
-    this._sampleRate = ctx.sampleRate || 44100;
+    this._sampleRate = ctx.sampleRate;
 
     const blobUrl = URL.createObjectURL(new Blob([WORKLET_PROCESSOR_SOURCE], { type: 'application/javascript' }));
     await ctx.audioWorklet.addModule(blobUrl);
@@ -643,7 +655,7 @@ export class WebAudioHost {
       running: !!this._ctx && this._ctx.state === 'running',
       mode: this._port ? 'worklet' : 'idle',
       sampleRate: this._sampleRate,
-      presetIndex: this._ex ? this._ex.ui_preset_index(this._model) : this._presetIndex,
+      presetIndex: this._snap.length ? this._snap[_AE_SNAP.PRESET] : this._presetIndex,
       wasmBytes: this._wasmByteLength,
       wasmError: this._wasmError || null,
     };
@@ -653,9 +665,10 @@ export class WebAudioHost {
   // Posts extern calls, run back to back. ask: resolves with their results, after the page model has the
   // Rust engine's state from after the calls. quiet: the calls change no Rust state the page shows. bulk: the
   // change is announced as one 'refresh' instead of a 'param' per id (presets, history, patch loads).
-  _call(calls, { ask = false, quiet = false, bulk = false } = {}) {
+  _call(calls, { ask = false, quiet = false, bulk = false, flush = false } = {}) {
     if (!this._port) return ask ? Promise.reject(new Error('Audio is not ready')) : undefined;
     const msg = { calls };
+    if (flush) msg.flush = true;
     if (!quiet) {
       msg.seq = ++this._seq;
       this._rev++;
@@ -686,7 +699,8 @@ export class WebAudioHost {
     else ask.resolve(msg.results);
   }
 
-  // Telemetry plus the Rust engine's param snapshot: committed to the page model, which says what changed.
+  // Telemetry plus the Rust engine's param report: its snapshot and the ids it says changed. The page keeps the
+  // report only to draw it.
   _onTick(msg) {
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
@@ -695,29 +709,24 @@ export class WebAudioHost {
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
     this._lfoTraces = msg.lfoTraces;
-    const ex = this._ex;
-    const m = this._model;
-    const n = Math.min(msg.snap.length, ex.ui_snapshot_max(m));
-    _aeMem(ex, Float32Array, ex.ui_snapshot_ptr(m), n).set(msg.snap.subarray(0, n));
-    const head = () => [ex.ui_graphs_version(m), ex.ui_undo_depth(m), ex.ui_redo_depth(m), ex.ui_active_slot(m), ex.ui_preset_edited(m)];
-    const was = head();
-    if (!ex.ui_snapshot_commit(m, n, msg.ack)) return;
-    const now = head();
-    const count = ex.ui_changed_len(m);
-    const ids = count ? Array.from(_aeMem(ex, Uint32Array, ex.ui_changed_ptr(m), count)) : [];
+    const was = this._snap;
+    this._snap = msg.snap;
+    const head = (k) => (was.length ? was[k] : -1);
+    const moved = (k) => head(k) !== this._snap[k];
+    const ids = Array.from(msg.changed);
     const bulk = this._bulkSeq > 0 && msg.ack >= this._bulkSeq;
     if (bulk) this._bulkSeq = 0;
-    if (ids.length || now[0] !== was[0]) {
+    if (ids.length || moved(_AE_SNAP.GRAPHS)) {
       this._rev++;
       this._viewSoon();
     }
-    if (now[1] !== was[1] || now[2] !== was[2] || now[4] !== was[4]) this._emit('history');
+    if (moved(_AE_SNAP.UNDO) || moved(_AE_SNAP.REDO) || moved(_AE_SNAP.DIRTY)) this._emit('history');
     if (bulk) {
       this._emit('refresh');
       return;
     }
-    ids.forEach((id) => this._emit('param', id, ex.ui_param(m, id)));
-    if (now[3] !== was[3] || ids.some((id) => ex.param_is_eq(id))) this._emit('refresh');
+    ids.forEach((id) => this._emit('param', id, this.getParam(id)));
+    if (moved(_AE_SNAP.SLOT) || ids.some((id) => this._ex.param_is_eq(id))) this._emit('refresh');
   }
 
   _viewSoon() {
@@ -792,20 +801,62 @@ export class WebAudioHost {
     return this._read(`${call}:${args}:${extra.len || extra.mul || 1}`, [_aeCall(call, args, extra)], (r) => r[0].data, fallback);
   }
 
-  setParam(id, val, recordUndo = false) {
+  // An input to the Rust engine at page time `at` (ms, performance clock; the event's timeStamp): sent with the
+  // page's output timestamp, the engine applies it at its sample. While the audio is off it applies at once.
+  _input(calls, at) {
+    if (!this._port) return;
+    const ts = this._ctx.getOutputTimestamp ? this._ctx.getOutputTimestamp() : {};
+    const ref = _aeCall('engine_time_ref', [Number(ts.contextTime), Number(ts.performanceTime)]);
+    // A suspended context runs no audio blocks: the inputs apply at once and the report follows
+    const off = this._ctx.state !== 'running';
+    this._port.postMessage({ calls: [ref, ...calls.map((c) => ({ ...c, args: [...c.args, Number(at)] }))], flush: off, tick: off });
+  }
+
+  // Param `id` to `val`, a value from a Rust law (typed text, a table entry); the change shows when the engine
+  // reports it.
+  setParam(id, val, recordUndo = false, at = performance.now()) {
     const numId = Number(id) | 0;
     const numVal = Number(val);
     if (!Number.isFinite(numVal) || !this._port) return;
     if (recordUndo) this.pushUndo();
-    this._call([_aeCall('engine_set_param', [numId, numVal])]);
-    // The control shows its own value until a snapshot from after this call arrives
-    this._ex.ui_echo(this._model, numId, numVal, this._seq);
-    this._emit('param', numId, this.getParam(numId));
-    if (this._ex.param_is_eq(numId)) this._emit('refresh');
+    this._input([_aeCall('engine_param_at', [numId, numVal])], at);
   }
 
+  // The value of param `id` the Rust engine last reported.
   getParam(id) {
-    return this._ex ? this._ex.ui_param(this._model, Number(id) | 0) : 0;
+    const i = this._ex ? this._ex.param_snap_index(Number(id) >>> 0) : -1;
+    return i >= 0 && i < this._snap.length ? this._snap[i] : 0;
+  }
+
+  // A knob gesture (KNOB_GESTURE) on `target` (a param id, or knobTargetEnv / knobTargetLfoRate): the Rust engine
+  // runs the knob law on its own value. x, y: pointer px (WHEEL: y is deltaY; KEY: x is the direction).
+  knobInput(target, gesture, flags, x, y, at = performance.now()) {
+    this._input([_aeCall('engine_knob', [target >>> 0, gesture >>> 0, flags >>> 0, Number(x) || 0, Number(y) || 0])], at);
+  }
+
+  // The value the Rust engine holds for knob `target` in the knob's units (for a param knob, getParam).
+  knobValue(target) {
+    return this._num('engine_knob_value', [target >>> 0], 0);
+  }
+
+  // A pointer on keyboard wheel `wheel` (WHEEL): the Rust engine sets the wheel from y on the track (top, height).
+  wheelInput(wheel, release, y, top, height, at = performance.now()) {
+    this._input([_aeCall('engine_wheel', [wheel >>> 0, release ? 1 : 0, Number(y) || 0, Number(top) || 0, Number(height) || 0])], at);
+  }
+
+  // On/off button of param `id`: the Rust engine flips it.
+  toggleParam(id, at = performance.now()) {
+    this._input([_aeCall('engine_param_toggle', [id >>> 0])], at);
+  }
+
+  // Stepper of param `id`: the Rust engine moves it one step toward the sign of `dir`, inside its range.
+  stepParam(id, dir, at = performance.now()) {
+    this._input([_aeCall('engine_param_step', [id >>> 0, Number(dir) || 0])], at);
+  }
+
+  // Menu or segmented button of param `id`: the Rust engine gives it entry `index`.
+  pickParam(id, index, at = performance.now()) {
+    this._input([_aeCall('engine_param_pick', [id >>> 0, index >>> 0])], at);
   }
 
   // Sets param `id` to the number a Rust call returns (a knob law only the Rust engine can evaluate).
@@ -1605,7 +1656,7 @@ export class WebAudioHost {
     data.set(chans[0]);
     if (two) data.set(chans[1], frames);
     this._call([
-      _aeCall('engine_load_noise_sample', [frames, two ? 2 : 1, Number(rate) || 44100], { put: [{ to: 'pcm', data }] }),
+      _aeCall('engine_load_noise_sample', [frames, two ? 2 : 1, Number(rate)], { put: [{ to: 'pcm', data }] }),
       _aeCall('engine_pcm_in_free'),
     ]);
     return true;
@@ -1707,15 +1758,16 @@ export class WebAudioHost {
     return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
   }
 
-  // PANEL_STATE of each control of oscPanelLayout(osc, mode) for the params the page model holds.
+  // PANEL_STATE of each control of oscPanelLayout(osc, mode) for the params the Rust engine holds; fires 'view'
+  // when its answer changes.
   oscPanelStates(osc, mode) {
-    const n = this._ex.ui_osc_panel_states(this._model, osc >>> 0, mode >>> 0);
-    return _aeMem(this._ex, Float32Array, this._ex.osc_panel_ptr(), n).slice();
+    const args = [osc >>> 0, mode >>> 0, this._ex.osc_pane_open(osc >>> 0)];
+    return this._buf('engine_osc_panel_states', args, { out: 'ext' }, new Float32Array(0));
   }
 
   // Opens or closes the pane of oscillator `osc` (the multisample envelope); true when open.
   toggleOscPane(osc) {
-    return this._ex.ui_osc_pane_toggle(this._model, osc >>> 0) > 0;
+    return this._ex.osc_pane_toggle(osc >>> 0) > 0;
   }
 
   // DISPLAY_ITEM records of the Sample / Granular / Spectral display of `osc` (env: its multisample envelope graph).
@@ -1818,7 +1870,7 @@ export class WebAudioHost {
     if (pcm && pcm.chans && pcm.chans.length) {
       const frames = pcm.chans[0].length;
       const two = pcm.chans.length > 1 && pcm.chans[1].length === frames;
-      const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate) || 44100);
+      const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate));
       if (!ptr) return null;
       const dst = _aeMem(ex, Float32Array, ptr, frames * (two ? 2 : 1));
       dst.set(pcm.chans[0]);
@@ -1873,19 +1925,16 @@ export class WebAudioHost {
     );
   }
 
-  // The Rust engine picks the velocity when none is given.
-  noteOn(midiNote, velocity = 0) {
+  // The Rust engine picks the velocity when none is given; the note plays at the sample of page time `at`.
+  noteOn(midiNote, velocity = 0, at = performance.now()) {
     const note = midiNote & 127;
-    this._call([_aeCall('engine_note_on', [note, Number(velocity) || 0])], { quiet: true });
+    this._input([_aeCall('engine_key', [note, 1, Number(velocity) || 0])], at);
     this._emit('note', { note, on: true, velocity });
   }
 
-  noteOff(midiNote, releaseVelocity) {
+  noteOff(midiNote, releaseVelocity, at = performance.now()) {
     const note = midiNote & 127;
-    const call = Number.isFinite(releaseVelocity)
-      ? _aeCall('engine_note_off_vel', [note, releaseVelocity])
-      : _aeCall('engine_note_off', [note]);
-    this._call([call], { quiet: true });
+    this._input([_aeCall('engine_key', [note, 0, Number.isFinite(releaseVelocity) ? releaseVelocity : -1])], at);
     this._emit('note', { note, on: false, velocity: 0 });
   }
 
@@ -1965,26 +2014,18 @@ export class WebAudioHost {
     return this._buf('engine_sc_curve_ptr', [Number(module) >>> 0], { out: 'ptr', len: _AE_SIZE.CURVE_BINS }, new Float32Array(_AE_SIZE.CURVE_BINS));
   }
 
-  // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from Rust.
-  // From the page model when this wasm has the ui_ exports, so the knobs draw at once; else asked of the engine.
+  // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from the Rust engine.
+  // A knob moves through knobInput(knobTargetEnv(env, field), ...).
   envKnobParam(env, field) {
-    if (this._ex && this._ex.ui_env_knob_param) return this._ex.ui_env_knob_param(this._model, env >>> 0, field >>> 0);
     return this._num('env_knob_param', [env >>> 0, field >>> 0], 0);
   }
 
   envKnobGet(env, field) {
-    if (this._ex && this._ex.ui_env_knob_get) return this._ex.ui_env_knob_get(this._model, env >>> 0, field >>> 0);
     return this._num('env_knob_get', [env >>> 0, field >>> 0], 0);
-  }
-
-  // Sets the knob's param to the value its position `pos` stands for.
-  envKnobSet(env, field, pos) {
-    this._setParamFrom(this.envKnobParam(env, field), 'env_knob_value', [env >>> 0, field >>> 0, Number(pos)]);
   }
 
   envKnobReadout(env, field, pos, levelDb) {
     const args = [env >>> 0, field >>> 0, Number(pos), levelDb ? 1 : 0];
-    if (this._ex && this._ex.ui_env_knob_readout) return _aeUiText(this._ex.ui_env_knob_readout(this._model, ...args));
     return this._read(`envReadout:${args}`, [_aeCall('env_knob_readout', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
   }
 
@@ -2044,11 +2085,10 @@ export class WebAudioHost {
     return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
   }
 
-  // Magnitude response (dB) of filter 0/1 drawn by the page's Rust model, off the audio thread: log-spaced bins
-  // 20 Hz..20 kHz for the left channel, then as many for the right.
+  // Magnitude response (dB) of filter 0/1 from the Rust engine: log-spaced bins 20 Hz..20 kHz for the left channel,
+  // then as many for the right; null until it has answered.
   getFilterCurve(filterIdx) {
-    const ex = this._ex;
-    return ex ? _aeMem(ex, Float32Array, ex.ui_filter_curve_ptr(this._model, filterIdx ? 1 : 0, this._sampleRate), _AE_SIZE.FILTER_CURVE) : null;
+    return this._buf('engine_filter_curve_ptr', [filterIdx ? 1 : 0], { out: 'ptr', len: _AE_SIZE.FILTER_CURVE }, null);
   }
 
   // Clip MIDI tool computed by the Rust engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
@@ -2093,12 +2133,6 @@ export class WebAudioHost {
   }
 
   // Band-limited preview of a 16 x 1024 table, rendered by the Rust engine.
-  async wavetableAudition(table, sampleRate, hz, seconds) {
-    const call = _aeCall('engine_wavetable_audition', [sampleRate, hz, seconds], { put: [{ to: 'ext', data: table }], out: 'ext' });
-    const r = await this._call([call], { ask: true, quiet: true });
-    return r[0].data;
-  }
-
   supportsUserAudio() {
     return !!this._port;
   }
@@ -2148,6 +2182,12 @@ export class WebAudioHost {
     const data = n === pcm.length ? pcm : pcm.subarray(0, n);
     this._userSamples[slot | 0] = data;
     this._loadPcm('engine_load_user_sample_at', [slot | 0, n, sampleRate], data);
+  }
+
+  // User sample `slot` silent, as the Rust engine plays a missing content sample.
+  silenceUserSample(slot) {
+    delete this._userSamples[slot | 0];
+    this._call([_aeCall('engine_silence_user_sample', [slot | 0])]);
   }
 
   // 16 x 1024 samples into the content wavetable slot of oscillator `osc` (bank 9 + osc)
@@ -2354,10 +2394,12 @@ export class WebAudioHost {
 
   // One raw MIDI message (Uint8Array): the Rust engine decodes and plays it, and returns [kind, a, b, c] rows for
   // the page (1 note on, 2 note off, 4 param, 5 all notes off, 6 a control was learned).
-  async handleMidiMessage(data) {
+  async handleMidiMessage(data, at = performance.now()) {
     if (!data || !this._port) return;
-    const call = _aeCall('midi_message', [data[0] >>> 0, data[1] >>> 0, data[2] >>> 0, data.length >>> 0], { out: 'ext', mul: _aeStride('MIDI_ROW') });
-    const r = await this._call([call], { ask: true, quiet: true });
+    const ts = this._ctx.getOutputTimestamp ? this._ctx.getOutputTimestamp() : {};
+    const ref = _aeCall('engine_time_ref', [Number(ts.contextTime), Number(ts.performanceTime)]);
+    const call = _aeCall('midi_message', [data[0] >>> 0, data[1] >>> 0, data[2] >>> 0, data.length >>> 0, Number(at)], { out: 'ext', mul: _aeStride('MIDI_ROW') });
+    const r = (await this._call([ref, call], { ask: true, quiet: true, flush: this._ctx.state !== 'running' })).slice(1);
     const rows = r[0].data;
     _aeRecords('MIDI_ROW', rows, 0, r[0].r).forEach((row) => {
       if (row.kind === _AE_MIDI_EVENT.NOTE_ON) {
@@ -2397,7 +2439,7 @@ export class WebAudioHost {
   }
 
   getActiveSlot() {
-    return this._ex ? this._ex.ui_active_slot(this._model) : 0;
+    return this._snap.length ? this._snap[_AE_SNAP.SLOT] : 0;
   }
 
   toggleAB() {
@@ -2429,7 +2471,7 @@ export class WebAudioHost {
 
   // True when the sound differs from the loaded preset (Rust: hist_dirty).
   presetEdited() {
-    return this._ex ? this._ex.ui_preset_edited(this._model) > 0 : false;
+    return this._snap.length ? this._snap[_AE_SNAP.DIRTY] > 0 : false;
   }
 
   // History action of a key press: 0 none, 1 undo, 2 redo (Rust: ui_history_key).
@@ -2475,11 +2517,11 @@ export class WebAudioHost {
 
   // Steps the synth history can go back / forward.
   undoDepth() {
-    return this._ex ? this._ex.ui_undo_depth(this._model) : 0;
+    return this._snap.length ? this._snap[_AE_SNAP.UNDO] : 0;
   }
 
   redoDepth() {
-    return this._ex ? this._ex.ui_redo_depth(this._model) : 0;
+    return this._snap.length ? this._snap[_AE_SNAP.REDO] : 0;
   }
 
   async getPatchText() {
@@ -3009,26 +3051,41 @@ export class WebAudioHost {
   }
 
   // Plays mono PCM once through the Rust engine's preview voice.
-  previewPcm(pcm, rate, gain = 0.5) {
-    Promise.resolve(this.ensureRunning()).catch(() => {});
-    const data = Float32Array.from(pcm);
-    const max = this.userPcmMax();
-    const calls = [_aeCall('engine_preview_stop'), _aeCall('engine_preview_load', [data.length, rate], { need: true })];
-    for (let off = 0; off < data.length; off += max) {
-      const part = data.subarray(off, Math.min(data.length, off + max));
-      calls.push(_aeCall('engine_preview_write', [off, part.length], { put: [{ to: 'ext', data: part }] }));
+  // Loads a content item's audition (a wavetable `table` or a recording `pcm` at `rate`) and plays it
+  // when `play`; returns the { peak, seconds } the engine reports for it.
+  async audition({ table, pcm, rate }, play) {
+    if (play) Promise.resolve(this.ensureRunning()).catch(() => {});
+    const calls = [_aeCall('engine_preview_stop')];
+    if (table) calls.push(_aeCall('engine_audition_wavetable', [], { put: [{ to: 'ext', data: table }] }));
+    else {
+      const data = Float32Array.from(pcm);
+      const max = this.userPcmMax();
+      calls.push(_aeCall('engine_audition_load', [data.length, rate]));
+      for (let off = 0; off < data.length; off += max) {
+        const part = data.subarray(off, Math.min(data.length, off + max));
+        calls.push(_aeCall('engine_preview_write', [off, part.length], { put: [{ to: 'ext', data: part }] }));
+      }
     }
-    calls.push(_aeCall('engine_preview_start', [gain]));
-    this._call(calls, { quiet: true });
+    const at = calls.length;
+    calls.push(_aeCall('engine_audition_peak'), _aeCall('engine_audition_seconds'));
+    if (play) calls.push(_aeCall('engine_audition_start'));
+    const r = await this._call(calls, { ask: true, quiet: true });
+    return { peak: r[at], seconds: r[at + 1] };
   }
 
   stopPreview() {
     this._call([_aeCall('engine_preview_stop')], { quiet: true });
   }
 
-  // Rules the Rust engine keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs); `ui_` ones read the shown values.
+  // Rules the Rust side keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs).
   rule(fn, ...args) {
-    return fn.startsWith('ui_') ? this._ex[fn](this._model, ...args) : this._ex[fn](...args);
+    return this._ex[fn](...args);
+  }
+
+  // The band a new EQ point takes (Rust eq_free_band) from the band switches the engine reported.
+  eqFreeBand(selected) {
+    const on = Array.from({ length: _AE_SIZE.EQ_BANDS }, (_, b) => this.getParam(eqBandParam(b, 0)));
+    return this._ex.eq_free_band(selected >>> 0, ...on);
   }
 
   ruleText(fn, ...args) {

@@ -698,14 +698,14 @@ pub fn nearest_loop_point(g: &LfoGraph, x: f32) -> Option<usize> {
 
 impl crate::BassSynthEngine {
     pub fn lfo_graph_blob(&self, lfo: usize, dst: &mut [f32]) -> usize {
-        match self.lfo_params.get(lfo) {
+        match self.params.lfo_params.get(lfo) {
             Some(p) => p.graph_view().write_blob(p.graph_on, dst),
             None => 0,
         }
     }
 
     pub fn set_lfo_graph_blob(&mut self, lfo: usize, src: &[f32]) -> bool {
-        let (Some(p), Some((g, on))) = (self.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else {
+        let (Some(p), Some((g, on))) = (self.params.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else {
             return false;
         };
         p.graph = g;
@@ -715,14 +715,14 @@ impl crate::BassSynthEngine {
 
     /// The keyboard's swing division: LFO swing, ARP and CLIP grids.
     pub fn set_swing_div(&mut self, i: u8) {
-        self.swing_div = i.min(SWING_DIV_BEATS.len() as u8 - 1);
-        self.arp_params.swing_div = SWING_DIV_BEATS[self.swing_div as usize];
-        self.clip_params.swing_div = self.arp_params.swing_div;
+        self.params.swing_div = i.min(SWING_DIV_BEATS.len() as u8 - 1);
+        self.params.arp_params.swing_div = SWING_DIV_BEATS[self.params.swing_div as usize];
+        self.params.clip_params.swing_div = self.params.arp_params.swing_div;
     }
 
     pub fn reset_lfo_graphs(&mut self) {
         self.set_swing_div(DEFAULT_SWING_DIV);
-        for p in &mut self.lfo_params {
+        for p in &mut self.params.lfo_params {
             p.graph = LfoGraph::default();
             p.graph_on = false;
             p.rate_opts = 0;
@@ -2607,17 +2607,17 @@ mod lfo_tests {
         e.set_param(1704, 1.0);
         assert_eq!(e.get_param(1705), 0.0);
         e.set_param(1705, 1.0);
-        assert!(e.lfo_params[0].swing);
-        e.lfo_params[0].graph.set_grid(4.0, 4.0);
+        assert!(e.params.lfo_params[0].swing);
+        e.params.lfo_params[0].graph.set_grid(4.0, 4.0);
         e.set_param(1706, 1.0);
         e.set_param(lfo_param_id(0, 7), 0.3);
         assert_eq!(e.get_param(lfo_param_id(0, 7)), 0.25);
         e.set_param(1707, 9.0);
         assert_eq!(e.get_param(1707), 3.0);
         e.set_param(lfo_param_id(0, 5), 14.0);
-        assert_eq!(sync_beats(&e.lfo_params[0]), 0.03125);
+        assert_eq!(sync_beats(&e.params.lfo_params[0]), 0.03125);
         e.set_param(lfo_param_id(0, 5), 13.0);
-        assert_eq!(sync_beats(&e.lfo_params[0]), 128.0);
+        assert_eq!(sync_beats(&e.params.lfo_params[0]), 128.0);
     }
 
     #[test]
@@ -2655,10 +2655,10 @@ mod lfo_tests {
 
         let mut b = crate::BassSynthEngine::new(48000.0);
         assert!(b.import_patch(&text));
-        assert!(b.lfo_params[6].graph_on);
-        assert_eq!(b.lfo_params[6].graph, g);
-        assert_eq!(b.lfo_params[6].rate_opts, 3);
-        assert!(!b.lfo_params[0].graph_on);
+        assert!(b.params.lfo_params[6].graph_on);
+        assert_eq!(b.params.lfo_params[6].graph, g);
+        assert_eq!(b.params.lfo_params[6].rate_opts, 3);
+        assert!(!b.params.lfo_params[0].graph_on);
         assert_eq!(b.export_patch(), text);
     }
 
@@ -2682,16 +2682,16 @@ mod lfo_tests {
         eng.set_lfo_graph_blob(2, &blob[..len]);
         assert!(eng.import_patch(&old));
         assert!(
-            !eng.lfo_params[2].graph_on,
+            !eng.params.lfo_params[2].graph_on,
             "a patch without graph lines must not inherit the previous graph"
         );
-        assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
-        assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
+        assert_eq!(eng.params.lfo_params[2].graph, LfoGraph::default());
+        assert_eq!(eng.params.lfo_params[2].shape, fresh.params.lfo_params[2].shape);
 
         let mut v2 = eng.export_patch();
         v2.push_str("L1=8,8;0,0,0;1,1,0\nL77=8,8;0,0,0;1,1,0\nLx=junk\nL3=broken\n");
         assert!(eng.import_patch(&v2));
-        assert!(eng.lfo_params[1].graph_on && !eng.lfo_params[3].graph_on);
+        assert!(eng.params.lfo_params[1].graph_on && !eng.params.lfo_params[3].graph_on);
     }
 
     #[test]
@@ -2710,7 +2710,7 @@ mod lfo_tests {
     fn free_sh_engine(poly: bool) -> crate::BassSynthEngine {
         let mut eng = crate::BassSynthEngine::new(48_000.0);
         eng.init_patch();
-        eng.mono_mode = !poly;
+        eng.params.mono_mode = !poly;
         for (id, v) in [
             (230, 3.0),
             (232, 0.0),

@@ -483,14 +483,14 @@ pub struct Glide {
 impl BassSynthEngine {
     fn td_field(&mut self, id: u32) -> Option<&mut f32> {
         Some(match id {
-            3710 => &mut self.lfo_params[0].rate_scale,
+            3710 => &mut self.params.lfo_params[0].rate_scale,
             _ => return None,
         })
     }
 
     fn td_write(&mut self, id: u32, v: f32) {
         match id {
-            3710 => self.lfo_params.iter_mut().for_each(|l| l.rate_scale = v),
+            3710 => self.params.lfo_params.iter_mut().for_each(|l| l.rate_scale = v),
             _ => {}
         }
         if let Some(f) = self.td_field(id) {
@@ -555,8 +555,8 @@ mod tests {
             assert_eq!(crate::matrix::dest_kind(id), 1, "{id} {}", m.name);
             n += 1;
             let mut e = BassSynthEngine::new(48_000.0);
-            let mut osc = e.osc_params;
-            let mut g = e.mix.gains();
+            let mut osc = e.params.osc_params;
+            let mut g = e.params.mix.gains();
             let reached = match sc {
                 Scope::Osc => osc_field(&mut osc, id).is_some(),
                 Scope::Mix => (2300..=2304).contains(&id) || (2310..=2323).contains(&id),
@@ -592,7 +592,7 @@ mod tests {
             );
         }
         e.td_write(3710, 2.0);
-        assert!(e.lfo_params.iter().all(|l| l.rate_scale == 2.0));
+        assert!(e.params.lfo_params.iter().all(|l| l.rate_scale == 2.0));
     }
 
     #[test]
@@ -632,7 +632,7 @@ mod tests {
             assert_ne!(k, NO_DEST, "{id} goes through the table");
             let mut off = [0.0; NUM_MOD_SLOTS];
             off[k as usize] = 0.5;
-            let mut base = BassSynthEngine::new(48_000.0).osc_params;
+            let mut base = BassSynthEngine::new(48_000.0).params.osc_params;
             let oi = ((id - 2500) / 20) as usize;
             base[oi].gran_density = 0.5;
             base[oi].gran_len_ms = 2.0;
@@ -640,7 +640,7 @@ mod tests {
             let (f, mut f1, mut f2) = (SynthFilterParams::default(), None, None);
             let mut env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
             let mut knobs = VoiceKnobs::new(0.0, 0.0, 0.0);
-            let g = BassSynthEngine::new(48_000.0).mix.gains();
+            let g = BassSynthEngine::new(48_000.0).params.mix.gains();
             plan.apply_voice(
                 &off,
                 &mut osc,

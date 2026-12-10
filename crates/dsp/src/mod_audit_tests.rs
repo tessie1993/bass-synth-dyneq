@@ -843,7 +843,7 @@ fn l15_telemetry_dot_tracks_the_played_value() {
     e.note_on(69, 1.0);
     for _ in 0..20 {
         render(&mut e, 2000);
-        let g = e.lfo_params[0].graph;
+        let g = e.params.lfo_params[0].graph;
         assert!(near(e.lfo_vis_y[0], g.eval(e.lfo_vis_x[0]), 1e-4));
     }
 }
@@ -890,7 +890,11 @@ fn n01_matrix_has_64_slots() {
     e.set_param(3256 + 31, 0.5);
     e.set_param(3288 + 31, 0.25);
     assert_eq!(
-        (e.mod_slots[63].dest, e.mod_slots[63].output, e.mod_slots[63].aux_curve),
+        (
+            e.params.mod_slots[63].dest,
+            e.params.mod_slots[63].output,
+            e.params.mod_slots[63].aux_curve
+        ),
         (118, 0.5, 0.25)
     );
     e.note_on(69, 1.0);
@@ -900,7 +904,7 @@ fn n01_matrix_has_64_slots() {
     assert!(text.starts_with(crate::patch::PATCH_MAGIC) && text.contains("\n3249=118\n"));
     let mut f = rig();
     assert!(f.import_patch(&text));
-    assert_eq!(f.mod_slots[63].dest, 118);
+    assert_eq!(f.params.mod_slots[63].dest, 118);
     assert!(f.import_patch(
         &text
             .lines()
@@ -911,7 +915,10 @@ fn n01_matrix_has_64_slots() {
             .map(|l| format!("{l}\n"))
             .collect::<String>()
     ));
-    assert_eq!(f.mod_slots[63].dest, 0, "a patch without the upper slots clears them");
+    assert_eq!(
+        f.params.mod_slots[63].dest, 0,
+        "a patch without the upper slots clears them"
+    );
 }
 
 #[test]
@@ -1462,7 +1469,7 @@ fn s10_slot_delay_holds_the_output_after_note_on() {
     );
     let lv = levels(
         |e| {
-            e.bpm = 120.0;
+            e.params.bpm = 120.0;
             e.set_param(118, 0.0);
             slot(e, 0, 34.0, 118.0, 1.0, false);
             slot_timing(e, 0, |c| {

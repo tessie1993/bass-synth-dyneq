@@ -6,6 +6,23 @@ use std::sync::OnceLock;
 /// Longest recording taken in: ten minutes at 48 kHz.
 pub const MAX_SAMPLE_FRAMES: usize = 48_000 * 60 * 10;
 
+/// Rate taken for a recording that does not give a usable one of its own.
+pub const DEFAULT_RECORDING_RATE: f32 = 44_100.0;
+
+/// The rate a recording said it has, or `DEFAULT_RECORDING_RATE`, inside 1 kHz..768 kHz.
+pub fn recording_rate(rate: f32) -> f32 {
+    if rate.is_finite() && rate > 0.0 {
+        rate.clamp(1000.0, 768_000.0)
+    } else {
+        DEFAULT_RECORDING_RATE
+    }
+}
+
+/// C2 periods in a `len`-sample user sample at `rate`: MIDI 36 plays it at its own speed.
+pub fn sample_cycles(len: usize, rate: f32) -> f32 {
+    65.40639 * len as f32 / recording_rate(rate)
+}
+
 /// Zero crossings of the sinc on each side.
 const ZC: usize = 8;
 /// Table points per zero crossing.
@@ -147,6 +164,23 @@ pub fn analysis_pcm(src: &[f32], src_rate: f32, dst_rate: f32, max_len: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_without_a_rate_is_taken_at_44100() {
+        assert_eq!(recording_rate(48_000.0), 48_000.0);
+        assert_eq!(recording_rate(f32::NAN), DEFAULT_RECORDING_RATE);
+        assert_eq!(recording_rate(0.0), DEFAULT_RECORDING_RATE);
+        assert_eq!(recording_rate(-5.0), DEFAULT_RECORDING_RATE);
+        assert_eq!(recording_rate(10.0), 1000.0);
+        assert_eq!(recording_rate(1e7), 768_000.0);
+    }
+
+    #[test]
+    fn a_sample_counts_its_c2_periods() {
+        assert!((sample_cycles(48_000, 48_000.0) - 65.40639).abs() < 1e-4);
+        assert!((sample_cycles(24_000, 48_000.0) - 32.703195).abs() < 1e-4);
+        assert!((sample_cycles(44_100, 0.0) - 65.40639).abs() < 1e-4);
+    }
 
     fn tone(hz: f64, rate: f64, n: usize) -> Vec<f32> {
         (0..n)

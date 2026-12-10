@@ -82,7 +82,7 @@ impl BassSynthEngine {
         for id in patch_param_ids() {
             let _ = writeln!(out, "{}={}", id, self.get_param(id));
         }
-        for (i, l) in self.lfo_params.iter().enumerate() {
+        for (i, l) in self.params.lfo_params.iter().enumerate() {
             if l.graph_on {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
@@ -117,28 +117,29 @@ impl BassSynthEngine {
         self.reset_audit_additions();
         self.reset_mixer_additions();
         self.reset_lfo_graphs();
-        self.fx_params.reset_x2();
-        self.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
+        self.params.fx_params.reset_x2();
+        self.params.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
         self.fx.slots.clear();
-        self.fx.sc.reset_params();
+        self.params.sc = crate::sidechain::sc_defaults();
+        self.fx.sc.load(&self.params.sc);
         self.conv_patch_reset();
-        self.arp_params.lane = crate::arp::ArpLane::default();
-        self.arp_params.pat = crate::arp::ArpPattern::default();
-        (self.arp_params.key_lo, self.arp_params.key_hi) = (0, 127);
-        (self.arp_params.vel_lo, self.arp_params.vel_hi) = (1, 127);
-        self.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
-        self.clip.clear_lanes();
+        self.params.arp_params.lane = crate::arp::ArpLane::default();
+        self.params.arp_params.pat = crate::arp::ArpPattern::default();
+        (self.params.arp_params.key_lo, self.params.arp_params.key_hi) = (0, 127);
+        (self.params.arp_params.vel_lo, self.params.arp_params.vel_hi) = (1, 127);
+        self.params.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
+        self.params.clip_pattern.clear_lanes();
         // a patch from before 16-bar clips has lines for the first 60 notes only
-        self.clip.notes[crate::seqbank::CLIP_NOTE_FIRST..].fill(crate::clip::ClipNote::default());
-        self.osc_coarse_st = [0.0; 3];
-        for o in &mut self.osc_params {
+        self.params.clip_pattern.notes[crate::seqbank::CLIP_NOTE_FIRST..].fill(crate::clip::ClipNote::default());
+        self.params.osc_coarse_st = [0.0; 3];
+        for o in &mut self.params.osc_params {
             o.wt_smooth = false;
             o.sync_var = 0.0;
             o.ms = crate::multisample::MsParams::default();
         }
         let mut asset_lines: Vec<(String, String)> = Vec::new();
         if !self.mod_locked {
-            for slot in &mut self.mod_slots[32..] {
+            for slot in &mut self.params.mod_slots[32..] {
                 *slot = crate::modulation::ModSlot::default();
             }
         }
@@ -179,7 +180,7 @@ impl BassSynthEngine {
             }
             if let Some(lfo) = k.trim().strip_prefix('L') {
                 if let (Ok(i), Some(g)) = (lfo.parse::<usize>(), crate::modulation::LfoGraph::from_text(v)) {
-                    if let Some(l) = self.lfo_params.get_mut(i) {
+                    if let Some(l) = self.params.lfo_params.get_mut(i) {
                         l.graph = g;
                         l.graph_on = true;
                     }
@@ -222,13 +223,13 @@ impl BassSynthEngine {
         if !reference_seq {
             self.apply_legacy_seq();
         }
-        for (l, p) in self.lfo_params.iter_mut().enumerate() {
+        for (l, p) in self.params.lfo_params.iter_mut().enumerate() {
             if loop_pt_seen & (1 << l) == 0 && loop_x[l].is_finite() {
                 p.set_loop_x(loop_x[l]);
             }
         }
         // The Hz knob stops at 100: faster saved rates move onto x10
-        for (l, &hz) in self.lfo_params.iter_mut().zip(&lfo_hz) {
+        for (l, &hz) in self.params.lfo_params.iter_mut().zip(&lfo_hz) {
             if hz > crate::modulation::LFO_KNOB_MAX_HZ {
                 if l.rate_opts & 4 == 0 {
                     l.rate_hz = hz / 10.0;
@@ -239,15 +240,16 @@ impl BassSynthEngine {
             }
         }
         // The external sidechain source is gone: those bands key from the EQ input instead.
-        for (bi, band) in self.eq.params.bands.iter_mut().enumerate() {
+        for (bi, band) in self.params.eq.bands.iter_mut().enumerate() {
             if legacy_sidechain & (1 << bi) != 0 {
                 band.dynamics.input_tap = true;
             }
         }
+        self.eq_load();
         // Older patches hold their mixes in the old laws and their divisions as indices of the old lists
-        let rev = self.fx_params.x2[crate::fx::X2_FX_REV];
+        let rev = self.params.fx_params.x2[crate::fx::X2_FX_REV];
         if rev < 1.0 {
-            self.fx_params.upgrade_mix_law(stored_mixes);
+            self.params.fx_params.upgrade_mix_law(stored_mixes);
         }
         if rev < 2.0 {
             for &(id, v) in &stored_divs[..n_divs] {
@@ -259,9 +261,9 @@ impl BassSynthEngine {
         if rev < 3.0 {
             self.upgrade_bus_law();
         }
-        self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
-        if self.fx_params.x2[crate::fx::X2_CONV_REV] < 1.0 {
-            self.fx_params.reset_conv();
+        self.params.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
+        if self.params.fx_params.x2[crate::fx::X2_CONV_REV] < 1.0 {
+            self.params.fx_params.reset_conv();
         }
         self.apply_asset_lines(&asset_lines);
         self.mix_routes_settle();
@@ -278,8 +280,8 @@ impl BassSynthEngine {
     fn upgrade_bus_law(&mut self) {
         use crate::fx::{FX_MODULES, X2_BUS, X2_BUS_BYPASS, X2_BUS_LEVEL, X2_BUS_SEND};
         for b in 0..2 {
-            let x2 = &self.fx_params.x2;
-            let fed = self.mix.send.iter().any(|s| s[b] > 0.0);
+            let x2 = &self.params.fx_params.x2;
+            let fed = self.params.mix.send.iter().any(|s| s[b] > 0.0);
             let main = x2[X2_BUS_SEND + 2 * b] > 1e-4;
             let racked = (0..FX_MODULES).any(|m| x2[X2_BUS + m] as usize == b + 1);
             if fed && !main {
@@ -354,8 +356,8 @@ mod clip_note_tests {
         let mut other = BassSynthEngine::new(48000.0);
         assert!(other.import_patch(&text));
         assert_eq!(other.get_param(1930), 256.0);
-        assert_eq!(other.clip.notes[3], e.clip.notes[3]);
-        assert_eq!(other.clip.notes[700], ClipNote::at(500, 4, 62, 1.0));
+        assert_eq!(other.params.clip_pattern.notes[3], e.params.clip_pattern.notes[3]);
+        assert_eq!(other.params.clip_pattern.notes[700], ClipNote::at(500, 4, 62, 1.0));
         // a patch saved before clips held 1024 notes has lines up to note 60
         let old: String = text
             .lines()
@@ -373,9 +375,9 @@ mod clip_note_tests {
             })
             .collect();
         assert!(other.import_patch(&old));
-        assert_eq!(other.clip.notes[3], e.clip.notes[3]);
+        assert_eq!(other.params.clip_pattern.notes[3], e.params.clip_pattern.notes[3]);
         assert_eq!(
-            other.clip.notes[700].len, 0,
+            other.params.clip_pattern.notes[700].len, 0,
             "notes past 60 are not left over from the last patch"
         );
     }

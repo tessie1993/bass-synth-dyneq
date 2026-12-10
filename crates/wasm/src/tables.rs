@@ -179,7 +179,7 @@ pub unsafe extern "C" fn engine_fx_curve_ptr(ptr: *mut WasmHost, kind: u32, n: u
         let mut b = b.borrow_mut();
         if let Some(k) = FxCurve::from_u32(kind) {
             let n = n.clamp(2, FX_CURVE_MAX);
-            fx_curve(&host.engine.fx_params, k, host.engine.sample_rate, &mut b[..n]);
+            fx_curve(&host.engine.params.fx_params, k, host.engine.sample_rate, &mut b[..n]);
         }
         b.as_ptr()
     })

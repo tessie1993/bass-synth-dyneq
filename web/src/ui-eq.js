@@ -1101,14 +1101,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     knobStrip.appendChild(slot);
     return registerModKnob(pid, createKnob(slot, {
       ...opts,
+      host,
       paramId: pid,
-      value: host.getParam(pid),
       onReset: () => host.resetParam(pid),
       onStart: () => host.editBegin(),
-      onChange: (v) => {
-        setEqParam(pid, v);
-        drawCanvas();
-      },
       onEnd: () => host.editEnd(),
     }));
   };
@@ -2452,8 +2448,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const dynGain = host.getParam(bPid(b, 8));
     const cx = freqToX(freq);
     const cy = enabled ? dbToY(gain) : dbToY(0);
-    const tipDb = Math.max(-24, Math.min(24, gain + dynGain));
-    const wy = dbToY(tipDb);
+    const wy = dbToY(host.rule('eq_band_tip_db', gain, dynGain));
     const qHalfSpan = host.rule('eq_q_handle_dist', q);
     return { enabled, freq, gain, q, dynGain, cx, cy, wy, qHalfSpan };
   };
@@ -2581,7 +2576,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         setEqParam(PID.lpEnabled, host.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
       } else if (!hit) {
         // Double-tap empty canvas -> enable a free band (or the selected one) at the pointer
-        const targetB = host.rule('ui_eq_free_band', selectedBand);
+        const targetB = host.eqFreeBand(selectedBand);
         setEqParam(bPid(targetB, 0), 1);
         setEqParam(bPid(targetB, 2), xToFreq(px));
         setEqParam(bPid(targetB, 3), yToDb(py));
@@ -3146,9 +3141,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
       // Real-time dynamic movement dot
       if (tel && tel.length >= TELE.len) {
-        const liveDyn = tel[TELE.bandDynGain + b];
-        if (Math.abs(liveDyn) >= 0.08) {
-          const ly = dbToY(Math.max(-24, Math.min(24, g.gain + liveDyn)));
+        if (Math.abs(tel[TELE.bandDynGain + b]) >= 0.08) {
+          const ly = dbToY(tel[TELE.bandLiveGain + b]);
           ctx.save();
           ctx.fillStyle = UI_THEME.ink;
           ctx.shadowColor = col;
@@ -3261,12 +3255,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const syncGlobalKnobsAndBars = () => {
-    knobDryWet.setValue?.(host.getParam(PID.dryWet));
-    knobShift.setValue?.(host.getParam(PID.shiftSt));
-    knobInput.setValue?.(host.getParam(PID.inputGain));
-    knobOutput.setValue?.(host.getParam(PID.outputGain));
-    knobSaturation.setValue?.(host.getParam(PID.softSat));
-    knobAnalog.setValue?.(host.getParam(PID.analog));
+    [knobDryWet, knobShift, knobInput, knobOutput, knobSaturation, knobAnalog].forEach((k) => k.refresh());
     barSmoothness.sync();
     barNonlinear.sync();
   };

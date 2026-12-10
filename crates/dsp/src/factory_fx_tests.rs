@@ -64,7 +64,7 @@ pub(crate) fn test_signals() -> Vec<Vec<(f32, f32)>> {
 
 /// Runs a test signal through the engine's FX rack as it stands, from a cleared state.
 pub(crate) fn render_rack(eng: &mut BassSynthEngine, sig: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    let mut p = eng.fx_params;
+    let mut p = eng.params.fx_params;
     p.bpm = BPM;
     eng.fx.reset();
     eng.fx.sc.bpm = BPM;

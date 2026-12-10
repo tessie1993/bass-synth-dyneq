@@ -363,6 +363,11 @@ pub fn eq_q_from_drag(dist: f32) -> f32 {
     (EQ_Q_HANDLE_PX / dist.max(8.0)).powi(2).clamp(0.1, 16.0)
 }
 
+/// Where a band's dynamic whisker ends: its gain moved by its dynamic gain, within +-24 dB.
+pub fn eq_band_tip_db(gain_db: f32, dyn_gain_db: f32) -> f32 {
+    (gain_db + dyn_gain_db).clamp(-24.0, 24.0)
+}
+
 /// Distance in px of a band's Q handles from its centre, the inverse of `eq_q_from_drag` within its reach.
 pub fn eq_q_handle_dist(q: f32) -> f32 {
     (EQ_Q_HANDLE_PX / q.max(0.1).sqrt()).clamp(14.0, 54.0)
@@ -498,6 +503,13 @@ pub fn meter_cells(l: f32, r: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_band_whisker_ends_at_its_gain_plus_its_dynamic_gain() {
+        assert_eq!(eq_band_tip_db(3.0, -9.0), -6.0);
+        assert_eq!(eq_band_tip_db(20.0, 12.0), 24.0);
+        assert_eq!(eq_band_tip_db(-20.0, -12.0), -24.0);
+    }
     use crate::param_meta::meta;
 
     #[test]

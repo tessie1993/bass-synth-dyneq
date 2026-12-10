@@ -2,8 +2,6 @@
 //! curve-handle drag, the BPM|MS switch, and param tapers for automation and MIDI. All run on the main-thread
 //! engine; results reach the worklet as params.
 
-use crate::ui::{ui_param, UiModel};
-use crate::ui_law::put;
 use crate::{write_text, WasmHost};
 use bass_synth_dsp::envelope::{self, EnvParams, GRAPH_LEN};
 use bass_synth_dsp::modulation::NUM_ENVS;
@@ -11,7 +9,7 @@ use bass_synth_dsp::param_meta;
 
 fn env_params(host: &WasmHost, env: u32) -> Option<(usize, &EnvParams)> {
     let i = env as usize;
-    (i < NUM_ENVS).then(|| (i, &host.engine.env_params[i]))
+    (i < NUM_ENVS).then(|| (i, &host.engine.params.env_params[i]))
 }
 
 /// Param id a panel knob (0 ATK, 1 HOLD, 2 DEC, 3 SUS, 4 REL, 5 DELAY, 6 START, 7 END) writes; 0 if none.
@@ -57,55 +55,13 @@ pub unsafe extern "C" fn env_knob_readout(ptr: *mut WasmHost, env: u32, field: u
     write_text(host, &s)
 }
 
-/// The page model's envelope `env` (the values it shows), so its knobs draw without asking the engine.
-unsafe fn ui_env(m: *const UiModel, env: u32) -> Option<(usize, EnvParams)> {
-    let i = env as usize;
-    (i < NUM_ENVS).then(|| (i, envelope::params_from(i, |id| ui_param(m, id))))
-}
-
-/// `env_knob_param` from the page model.
-#[no_mangle]
-pub unsafe extern "C" fn ui_env_knob_param(m: *const UiModel, env: u32, field: u32) -> u32 {
-    match ui_env(m, env) {
-        Some((i, p)) if field < envelope::KNOB_FIELDS => envelope::knob_param(i, &p, field),
-        _ => 0,
-    }
-}
-
-/// `env_knob_get` from the page model.
-#[no_mangle]
-pub unsafe extern "C" fn ui_env_knob_get(m: *const UiModel, env: u32, field: u32) -> f32 {
-    match ui_env(m, env) {
-        Some((i, p)) if field < envelope::KNOB_FIELDS => {
-            envelope::knob_pos(i, &p, field, ui_param(m, envelope::knob_param(i, &p, field)))
-        }
-        _ => 0.0,
-    }
-}
-
-/// `env_knob_readout` from the page model, into the UI text buffer; returns the byte length.
-#[no_mangle]
-pub unsafe extern "C" fn ui_env_knob_readout(
-    m: *const UiModel,
-    env: u32,
-    field: u32,
-    pos: f32,
-    level_db: u32,
-) -> usize {
-    let mut s = String::new();
-    if let Some((i, p)) = ui_env(m, env) {
-        envelope::knob_readout(i, &p, field, pos, level_db != 0, &mut s);
-    }
-    put(&s)
-}
-
 /// Graph of one envelope into the ext PCM buffer (layout: `envelope::graph`); returns the float count.
 #[no_mangle]
 pub unsafe extern "C" fn env_graph(ptr: *mut WasmHost, env: u32, beat_grid: u32, view_ms: f32) -> usize {
     let host = &mut *ptr;
     let i = (env as usize).min(NUM_ENVS - 1);
-    let p = host.engine.env_params[i];
-    let bpm = host.engine.bpm;
+    let p = host.engine.params.env_params[i];
+    let bpm = host.engine.params.bpm;
     envelope::graph(i, &p, bpm, beat_grid != 0, view_ms, &mut host.ext_pcm[..GRAPH_LEN])
 }
 
@@ -124,7 +80,7 @@ pub unsafe extern "C" fn env_curve_from_handle(ptr: *mut WasmHost, env: u32, sta
 pub unsafe extern "C" fn env_bpm_switch(ptr: *mut WasmHost, env: u32, on: u32) -> usize {
     let host = &mut *ptr;
     let Some((i, p)) = env_params(host, env) else { return 0 };
-    let pairs = p.bpm_switch(i, on != 0, host.engine.bpm);
+    let pairs = p.bpm_switch(i, on != 0, host.engine.params.bpm);
     for (k, &(id, v)) in pairs.iter().enumerate() {
         host.ext_pcm[2 * k] = id as f32;
         host.ext_pcm[2 * k + 1] = v;
@@ -147,7 +103,9 @@ pub extern "C" fn env_knob_mod_dest(env: u32, field: u32) -> u32 {
 pub unsafe extern "C" fn env_knob_mod_pos(ptr: *mut WasmHost, env: u32, field: u32, offset: f32) -> f32 {
     let host = &*ptr;
     match env_params(host, env) {
-        Some((i, p)) if field < envelope::KNOB_FIELDS => envelope::knob_mod_pos(i, p, field, offset, host.engine.bpm),
+        Some((i, p)) if field < envelope::KNOB_FIELDS => {
+            envelope::knob_mod_pos(i, p, field, offset, host.engine.params.bpm)
+        }
         _ => 0.0,
     }
 }
@@ -157,7 +115,7 @@ pub unsafe extern "C" fn env_knob_mod_pos(ptr: *mut WasmHost, env: u32, field: u
 pub unsafe extern "C" fn env_zoom(ptr: *mut WasmHost, env: u32, view_ms: f32, dy: f32) -> f32 {
     let host = &*ptr;
     match env_params(host, env) {
-        Some((_, p)) => envelope::zoom_view(p, host.engine.bpm, view_ms, dy),
+        Some((_, p)) => envelope::zoom_view(p, host.engine.params.bpm, view_ms, dy),
         None => 0.0,
     }
 }

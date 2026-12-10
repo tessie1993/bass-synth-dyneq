@@ -141,7 +141,7 @@ mod tests {
 
     fn clip_state(e: &BassSynthEngine) -> Vec<f32> {
         let mut v: Vec<f32> = (1929..=1999).map(|id| e.get_param(id)).collect();
-        v.push(e.clip_params.swing);
+        v.push(e.params.clip_params.swing);
         v
     }
 
@@ -174,7 +174,7 @@ mod tests {
             for (id, v) in [(1929, 1.0), (1930, 24.0), (1931, 1.0), (1932, -5.0), (1933, 1.0), (1934, 2.0), (1935, 3.0), (1936, 2.0), (1937, 1.0), (1938, 1.0), (1939, 1.0)] {
                 e.set_param(id, v);
             }
-            e.clip_params.swing = 0.3;
+            e.params.clip_params.swing = 0.3;
             let before = clip_state(&e);
             e.apply_factory(b);
             assert_eq!(clip_state(&e), before, "preset {} -> {} changed the clip", a.name, b.name);

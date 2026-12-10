@@ -261,7 +261,7 @@ impl ArpGraph {
 impl BassSynthEngine {
     /// The pattern graph shows: the arp SHAPE is Pattern.
     pub fn arp_graph_on(&self) -> bool {
-        self.arp_params.shape == SHAPE_PATTERN
+        self.params.arp_params.shape == SHAPE_PATTERN
     }
 
     /// A pointer event on the pattern graph of the selected arp slot (see `ArpGraph::gesture`); -1 while the
@@ -272,7 +272,7 @@ impl BassSynthEngine {
             return -1;
         }
         let mut g = self.arp_graph;
-        let r = g.gesture(&mut self.arp_params.pat, kind, px, py, w, h, flags);
+        let r = g.gesture(&mut self.params.arp_params.pat, kind, px, py, w, h, flags);
         self.arp_graph = g;
         r
     }
@@ -284,7 +284,7 @@ impl BassSynthEngine {
             return -1;
         }
         let mut g = self.arp_graph;
-        let r = g.accent_gesture(&mut self.arp_params.pat, kind, px, w);
+        let r = g.accent_gesture(&mut self.params.arp_params.pat, kind, px, w);
         self.arp_graph = g;
         r
     }
@@ -294,7 +294,7 @@ impl BassSynthEngine {
         if !self.arp_graph_on() {
             return 0;
         }
-        self.arp_graph.view(&self.arp_params.pat, w, h, out)
+        self.arp_graph.view(&self.params.arp_params.pat, w, h, out)
     }
 }
 

@@ -3889,7 +3889,7 @@ mod tests {
             let mut e = BassSynthEngine::new(SR);
             e.apply_factory(p);
             let rows = p.mods.len() + usize::from(super::super::wheel_route(p).is_some());
-            assert_eq!(e.mod_slots.iter().filter(|s| s.source != S::None).count(), rows, "{}", p.name);
+            assert_eq!(e.params.mod_slots.iter().filter(|s| s.source != S::None).count(), rows, "{}", p.name);
         }
     }
 
@@ -3906,7 +3906,7 @@ mod tests {
     }
 
     fn wheel_rows(e: &BassSynthEngine) -> usize {
-        e.mod_slots
+        e.params.mod_slots
             .iter()
             .filter(|s| s.source != S::None && (s.source == S::ModWheel || s.aux == S::ModWheel))
             .count()
@@ -3944,7 +3944,7 @@ mod tests {
             let text = e.export_patch();
             let mut back = BassSynthEngine::new(SR);
             assert!(back.import_patch(&text));
-            assert_eq!(back.mod_slots, e.mod_slots, "{}", p.name);
+            assert_eq!(back.params.mod_slots, e.params.mod_slots, "{}", p.name);
             assert_eq!(back.export_patch(), text, "{}", p.name);
         }
     }

@@ -268,6 +268,13 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     let knob = named("KNOB_PRESS", &kb::PRESS_NAMES)
         .chain(named("KNOB_MOVE", &kb::MOVE_NAMES))
         .chain(named("KNOB_KEY", &kb::KEY_NAMES))
+        .chain(named("KNOB_GESTURE", &bass_synth_dsp::knob::GESTURE_NAMES))
+        .chain([
+            ("WHEEL", "PITCH", crate::knob::WHEEL_PITCH),
+            ("WHEEL", "MOD", crate::knob::WHEEL_MOD),
+        ])
+        .chain(crate::snapshot::HEAD_FIELDS.iter().map(|&(n, i)| ("SNAP", n, i as u32)))
+        .chain([("SNAP", "HEAD", crate::snapshot::SNAP_HEAD as u32)])
         .chain([
             ("KNOB_FLAG", "shift", kb::FLAG_SHIFT),
             ("KNOB_FLAG", "reset", kb::FLAG_RESET),
@@ -462,6 +469,11 @@ mod tests {
         assert_eq!(code("KNOB_PRESS", "DRAG"), knob::Press::Drag as u32);
         assert_eq!(code("KNOB_MOVE", "MOVED"), knob::Move::ValueMoved as u32);
         assert_eq!(code("KNOB_KEY", "STEP"), knob::Key::Step as u32);
+        assert_eq!(code("KNOB_GESTURE", "KEY"), bass_synth_dsp::knob::GESTURE_KEY);
+        assert_eq!(code("KNOB_GESTURE", "PRESS"), bass_synth_dsp::knob::GESTURE_PRESS);
+        assert_eq!(code("WHEEL", "MOD"), crate::knob::WHEEL_MOD);
+        assert_eq!(code("SNAP", "UNDO"), crate::snapshot::H_UNDO as u32);
+        assert_eq!(code("SNAP", "HEAD"), crate::snapshot::SNAP_HEAD as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
         assert_eq!(code("KNOB_TIME", "HOLD_MS"), 520);
         assert_eq!(code("READOUT", "LEVEL"), bass_synth_dsp::ui_law::Readout::Level as u32);

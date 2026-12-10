@@ -85,7 +85,7 @@ impl BassSynthEngine {
         for m in rack_order(&t).into_iter().filter(|&m| in_rack(&t, m)) {
             let mi = m as usize;
             if self.fx_in_rack(mi) {
-                let now = self.fx_params;
+                let now = self.params.fx_params;
                 self.fx.slots.add_copy_with(&now, m, bus, t, sr);
                 continue;
             }
@@ -105,7 +105,7 @@ impl BassSynthEngine {
         if bus > 0 {
             let b = bus as usize - 1;
             let send = 2000 + (crate::fx::X2_BUS_SEND + 2 * b) as u32;
-            if self.get_param(send) <= 1e-4 && !self.mix.send.iter().any(|s| s[b] > 0.0) {
+            if self.get_param(send) <= 1e-4 && !self.params.mix.send.iter().any(|s| s[b] > 0.0) {
                 self.set_param(send, 1.0);
             }
         }

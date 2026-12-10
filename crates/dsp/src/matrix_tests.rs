@@ -78,12 +78,15 @@ fn destination_classes_match_the_parameter_table() {
 fn assign_starts_at_half_depth_and_is_bipolar_on_centred_controls() {
     let mut e = eng();
     let s = e.mod_assign(src(LFO1), 118).unwrap();
-    assert_eq!((e.mod_slots[s].amount, e.mod_slots[s].bipolar), (0.5, false));
+    assert_eq!(
+        (e.params.mod_slots[s].amount, e.params.mod_slots[s].bipolar),
+        (0.5, false)
+    );
     let p = e.mod_assign(src(LFO1), 117).unwrap();
-    assert_eq!((p, e.mod_slots[p].bipolar), (s + 1, true), "pan is centred");
-    e.mod_slots[s].amount = -0.3;
+    assert_eq!((p, e.params.mod_slots[p].bipolar), (s + 1, true), "pan is centred");
+    e.params.mod_slots[s].amount = -0.3;
     assert_eq!(e.mod_assign(src(LFO1), 118), Ok(s), "the existing row is kept");
-    assert_eq!(e.mod_slots[s].amount, -0.3);
+    assert_eq!(e.params.mod_slots[s].amount, -0.3);
     assert_eq!(e.mod_assign(src(LFO1), 801), Err(MatrixError::BadDest));
     assert_eq!(e.mod_assign(ModSource::None, 118), Err(MatrixError::BadSource));
 }
@@ -94,8 +97,8 @@ fn knob_drag_depth_creates_updates_and_keeps_the_row_through_zero() {
     let s = e.mod_set_depth(src(MACRO1), 182, 0.4).unwrap().unwrap();
     assert_eq!(e.get_param(800 + 8 * s as u32 + 2), 0.4);
     assert_eq!(e.mod_set_depth(src(MACRO1), 182, -0.7), Ok(Some(s)));
-    assert_eq!(e.mod_slots[s].amount, -0.7);
-    e.mod_slots[s].aux = src(WHEEL);
+    assert_eq!(e.params.mod_slots[s].amount, -0.7);
+    e.params.mod_slots[s].aux = src(WHEEL);
     e.mod_curves[s][0].rise_ms = 30.0;
     for d in [0.005, 0.0, -0.2] {
         assert_eq!(
@@ -104,7 +107,11 @@ fn knob_drag_depth_creates_updates_and_keeps_the_row_through_zero() {
             "dragging through zero keeps the row"
         );
         assert_eq!(
-            (e.mod_slots[s].amount, e.mod_slots[s].aux, e.mod_curves[s][0].rise_ms),
+            (
+                e.params.mod_slots[s].amount,
+                e.params.mod_slots[s].aux,
+                e.mod_curves[s][0].rise_ms
+            ),
             (d, src(WHEEL), 30.0)
         );
     }
@@ -112,7 +119,7 @@ fn knob_drag_depth_creates_updates_and_keeps_the_row_through_zero() {
     assert!(!e.mod_slot_used(s), "only Remove clears it");
     for k in 0..NUM_MOD_SLOTS {
         e.mod_set_depth(src(MACRO1), [118, 138, 158, 182][k % 4], 0.2).ok();
-        e.mod_slots[k] = crate::modulation::ModSlot::to(src(VELOCITY), 182, 0.1, false);
+        e.params.mod_slots[k] = crate::modulation::ModSlot::to(src(VELOCITY), 182, 0.1, false);
     }
     assert_eq!(e.mod_set_depth(src(LFO1), 183, 0.5), Err(MatrixError::Full));
 }
@@ -123,7 +130,7 @@ fn remove_and_bypass_rows() {
     let s = e.mod_assign(src(LFO1), 118).unwrap();
     e.mod_curves[s][0].on = true;
     e.set_param(800 + 8 * s as u32 + 4, 1.0);
-    assert!(e.mod_slots[s].bypass);
+    assert!(e.params.mod_slots[s].bypass);
     e.mod_clear(s);
     assert!(!e.mod_slot_used(s) && !e.mod_curves[s][0].on);
     assert_eq!(e.get_param(1820 + s as u32), 1.0, "OUTPUT back at full");
@@ -137,11 +144,11 @@ fn drag_handle_moves_a_row_and_shifts_the_rest() {
     }
     e.mod_curves[0][1].rise_ms = 50.0;
     assert!(e.mod_move(0, 2));
-    let dests: Vec<u32> = e.mod_slots[..4].iter().map(|m| m.dest).collect();
+    let dests: Vec<u32> = e.params.mod_slots[..4].iter().map(|m| m.dest).collect();
     assert_eq!(dests, [138, 158, 118, 182]);
     assert_eq!(e.mod_curves[2][1].rise_ms, 50.0, "the curve travels with its row");
     assert!(e.mod_move(3, 0));
-    let dests: Vec<u32> = e.mod_slots[..4].iter().map(|m| m.dest).collect();
+    let dests: Vec<u32> = e.params.mod_slots[..4].iter().map(|m| m.dest).collect();
     assert_eq!(dests, [182, 138, 158, 118]);
     assert!(!e.mod_move(0, NUM_MOD_SLOTS));
 }
@@ -149,18 +156,21 @@ fn drag_handle_moves_a_row_and_shifts_the_rest() {
 #[test]
 fn sort_packs_rows_by_source_or_destination() {
     let mut e = eng();
-    e.mod_slots[3] = crate::modulation::ModSlot::to(src(MACRO1), 118, 0.2, false);
-    e.mod_slots[7] = crate::modulation::ModSlot::to(src(14), 182, 0.3, false);
-    e.mod_slots[9] = crate::modulation::ModSlot::to(src(LFO1), 4, 0.4, false);
+    e.params.mod_slots[3] = crate::modulation::ModSlot::to(src(MACRO1), 118, 0.2, false);
+    e.params.mod_slots[7] = crate::modulation::ModSlot::to(src(14), 182, 0.3, false);
+    e.params.mod_slots[9] = crate::modulation::ModSlot::to(src(LFO1), 4, 0.4, false);
     e.mod_sort(false);
-    let rows: Vec<(u8, u32)> = e.mod_slots[..4].iter().map(|m| (m.source as u8, m.dest)).collect();
+    let rows: Vec<(u8, u32)> = e.params.mod_slots[..4]
+        .iter()
+        .map(|m| (m.source as u8, m.dest))
+        .collect();
     assert_eq!(
         rows,
         [(14, 182), (LFO1, 4), (MACRO1, 118), (0, 0)],
         "ENV 4 sorts with the envelopes"
     );
     e.mod_sort(true);
-    let dests: Vec<u32> = e.mod_slots[..3].iter().map(|m| m.dest).collect();
+    let dests: Vec<u32> = e.params.mod_slots[..3].iter().map(|m| m.dest).collect();
     assert_eq!(dests, [4, 118, 182]);
 }
 
@@ -170,7 +180,7 @@ fn vibrato_uses_the_first_unused_lfo_scaled_by_the_wheel() {
     e.mod_assign(src(LFO1), 118).unwrap();
     let (s, l) = e.mod_vibrato().unwrap();
     assert_eq!((s, l), (1, 1));
-    let m = e.mod_slots[s];
+    let m = e.params.mod_slots[s];
     assert_eq!(
         (m.source, m.dest, m.amount, m.bipolar, m.aux),
         (src(5), 4, 0.04, true, ModSource::ModWheel)
@@ -194,11 +204,11 @@ fn source_badges_rows_and_bulk_bypass_or_remove() {
     assert_eq!(e.mod_dest_rows(182, &mut rows), 2);
     assert_eq!((rows[1], rows[5]), (MACRO1 as f32, LFO1 as f32));
     assert_eq!(e.mod_source_bypass(src(MACRO1), true), 3);
-    assert!(e.mod_slots[..3].iter().all(|m| m.bypass) && !e.mod_slots[3].bypass);
+    assert!(e.params.mod_slots[..3].iter().all(|m| m.bypass) && !e.params.mod_slots[3].bypass);
     assert_eq!(e.mod_dest_bypass(182, false), 2);
-    assert!(!e.mod_slots[1].bypass && e.mod_slots[0].bypass);
+    assert!(!e.params.mod_slots[1].bypass && e.params.mod_slots[0].bypass);
     assert_eq!(e.mod_source_remove(src(MACRO1)), 3);
-    assert!(e.mod_slots[..3].iter().all(|m| m.dest == 0) && e.mod_slots[3].dest == 182);
+    assert!(e.params.mod_slots[..3].iter().all(|m| m.dest == 0) && e.params.mod_slots[3].dest == 182);
 }
 
 #[test]
@@ -207,12 +217,15 @@ fn macro_swap_exchanges_knobs_sources_aux_and_destinations() {
     e.set_param(10, 0.2);
     e.set_param(11, 0.9);
     e.mod_assign(src(MACRO1), 118).unwrap();
-    e.mod_slots[0].aux = src(MACRO2);
+    e.params.mod_slots[0].aux = src(MACRO2);
     e.mod_assign(src(WHEEL), 11).unwrap();
     assert!(e.macro_swap(0, 1));
     assert_eq!((e.get_param(10), e.get_param(11)), (0.9, 0.2));
-    assert_eq!((e.mod_slots[0].source, e.mod_slots[0].aux), (src(MACRO2), src(MACRO1)));
-    assert_eq!(e.mod_slots[1].dest, 10);
+    assert_eq!(
+        (e.params.mod_slots[0].source, e.params.mod_slots[0].aux),
+        (src(MACRO2), src(MACRO1))
+    );
+    assert_eq!(e.params.mod_slots[1].dest, 10);
     assert!(!e.macro_swap(2, 2) && !e.macro_swap(0, 8));
 }
 
@@ -221,15 +234,15 @@ fn osc_copy_with_mods_pastes_rows_onto_the_other_oscillator() {
     let mut e = eng();
     e.set_param(106, 0.7);
     e.mod_assign(src(LFO1), 106).unwrap();
-    e.mod_slots[0].aux_invert = true;
-    e.mod_slots[0].output = 0.5;
+    e.params.mod_slots[0].aux_invert = true;
+    e.params.mod_slots[0].output = 0.5;
     e.mod_curves[0][0].on = true;
     e.mod_assign(src(LFO1), 182).unwrap();
     assert_eq!(e.osc_paste(1), Err(MatrixError::Empty));
     e.osc_copy(0, true);
     assert_eq!(e.osc_paste(1), Ok(1));
     assert_eq!(e.get_param(126), 0.7);
-    let m = e.mod_slots[2];
+    let m = e.params.mod_slots[2];
     assert_eq!(
         (m.dest, m.aux_invert, m.output, e.mod_curves[2][0].on),
         (126, true, 0.5, true)
@@ -237,7 +250,7 @@ fn osc_copy_with_mods_pastes_rows_onto_the_other_oscillator() {
     e.osc_copy(0, false);
     assert_eq!(e.osc_paste(2), Ok(0));
     assert_eq!(e.osc_mods_clear(1), 1);
-    assert_eq!(e.mod_slots[2].dest, 0);
+    assert_eq!(e.params.mod_slots[2].dest, 0);
 }
 
 #[test]
@@ -247,7 +260,7 @@ fn knob_ring_reports_reach_and_the_live_value_with_curve_and_velocity() {
     e.set_param(806, 0.5);
     e.mod_set_depth(src(MACRO1), 118, -0.2).unwrap();
     e.mod_assign(src(LFO1), 117).unwrap();
-    e.mod_slots[2].amount = 0.3;
+    e.params.mod_slots[2].amount = 0.3;
     e.note_on(57, 0.25);
     render(&mut e, 480);
     let v = view(&e);
@@ -293,7 +306,7 @@ fn knob_ring_dot_follows_engine_wide_sources_without_a_note() {
 fn knob_ring_with_no_note_shows_the_fx_value_of_a_macro_and_no_dot_for_voice_sources() {
     let mut e = eng();
     let fx = 272;
-    assert!(!e.lfo_params[0].mono);
+    assert!(!e.params.lfo_params[0].mono);
     e.mod_set_depth(src(MACRO1), fx, 1.0).unwrap();
     e.set_param(10, 0.5);
     e.mod_set_depth(src(VELOCITY), 182, 0.6).unwrap();
@@ -325,10 +338,10 @@ fn knob_halo_rows_give_range_flags_and_other_sources() {
     let mut e = eng();
     let a = e.mod_set_depth(src(LFO1), 118, 0.6).unwrap().unwrap();
     let b = e.mod_set_depth(src(MACRO1), 118, -0.3).unwrap().unwrap();
-    e.mod_slots[b].bipolar = true;
-    e.mod_slots[b].aux = src(WHEEL);
+    e.params.mod_slots[b].bipolar = true;
+    e.params.mod_slots[b].aux = src(WHEEL);
     e.set_param(1820 + b as u32, 0.5);
-    e.mod_slots[a].bypass = true;
+    e.params.mod_slots[a].bypass = true;
     let rows = knob(&e, LFO1);
     assert_eq!(rows.len(), 2);
     let (ra, rb) = (rows[0], rows[1]);
@@ -354,16 +367,16 @@ fn knob_halo_rows_give_range_flags_and_other_sources() {
 fn out_and_curve_graphs_come_from_the_slot() {
     let mut e = eng();
     let s = e.mod_set_depth(src(LFO1), 118, 0.8).unwrap().unwrap();
-    e.mod_slots[s].bipolar = true;
-    e.mod_slots[s].output = 0.5;
+    e.params.mod_slots[s].bipolar = true;
+    e.params.mod_slots[s].output = 0.5;
     let mut g = [0.0; 5];
     e.mod_out_graph(s, &mut g);
     assert_eq!(g, [-0.2, -0.1, 0.0, 0.1, 0.2], "bi: (x - 0.5) * amount * output");
-    e.mod_slots[s].curve = 0.5;
+    e.params.mod_slots[s].curve = 0.5;
     e.mod_curve_graph(s, false, &mut g);
     assert_eq!((g[0], g[2], g[4]), (0.0, 0.5, 1.0), "bipolar CRV keeps the centre");
     assert!(g[3] > 0.75, "and bends both halves: {}", g[3]);
-    e.mod_slots[s].aux_curve = -0.5;
+    e.params.mod_slots[s].aux_curve = -0.5;
     e.mod_curve_graph(s, true, &mut g);
     assert!((g[2] - 0.25).abs() < 1e-6);
 }
@@ -416,7 +429,7 @@ fn manual_lfo_scaled_by_the_mod_wheel_as_aux() {
     let mut e = eng();
     e.mono_lfos[0].value = 0.8;
     let s = e.mod_set_depth(src(LFO1), 118, 0.5).unwrap().unwrap();
-    e.mod_slots[s].aux = src(WHEEL);
+    e.params.mod_slots[s].aux = src(WHEEL);
     e.set_param(1800, 0.0);
     assert_eq!(idle_current(&e, 118.0), 0.0, "wheel down: no modulation");
     e.set_param(1800, 1.0);
@@ -517,7 +530,8 @@ fn brightness(x: &[f32]) -> f32 {
 
 fn wheel_rows(e: &BassSynthEngine) -> usize {
     let w = src(WHEEL);
-    e.mod_slots
+    e.params
+        .mod_slots
         .iter()
         .filter(|m| m.source != ModSource::None && (m.source == w || m.aux == w))
         .count()
@@ -542,8 +556,8 @@ fn an_unrouted_wheel_opens_filter_one_until_a_row_routes_it() {
     for bypass in [false, true] {
         assert!(same(&|e| {
             let s = e.mod_set_depth(src(LFO1), 117, 0.0).unwrap().unwrap();
-            e.mod_slots[s].aux = src(WHEEL);
-            e.mod_slots[s].bypass = bypass;
+            e.params.mod_slots[s].aux = src(WHEEL);
+            e.params.mod_slots[s].bypass = bypass;
         }));
     }
     let mut e = eng();
@@ -569,7 +583,7 @@ fn the_default_wheel_route_stays_virtual_through_save_and_reload() {
     let text = e.export_patch();
     assert!(back.import_patch(&text));
     assert_eq!(wheel_rows(&back), 1);
-    assert_eq!(back.mod_slots[s], e.mod_slots[s]);
+    assert_eq!(back.params.mod_slots[s], e.params.mod_slots[s]);
     assert_eq!(back.export_patch(), text);
     assert!(back.import_patch(&back.export_patch()));
     assert_eq!(wheel_rows(&back), 1);
@@ -581,7 +595,10 @@ fn source_tab_bypasses_one_destination() {
     let a = e.mod_assign(src(LFO1), 118).unwrap();
     let b = e.mod_assign(src(LFO1), 138).unwrap();
     assert_eq!(e.mod_route_bypass(src(LFO1), 138, true), 1);
-    assert_eq!((e.mod_slots[a].bypass, e.mod_slots[b].bypass), (false, true));
+    assert_eq!(
+        (e.params.mod_slots[a].bypass, e.params.mod_slots[b].bypass),
+        (false, true)
+    );
     assert_eq!(e.mod_route_bypass(src(MACRO1), 118, true), 0);
     assert_eq!(e.mod_source_bypass(src(LFO1), true), 2);
     assert_eq!(e.mod_source_remove(src(LFO1)), 2);
@@ -667,7 +684,7 @@ fn delay_link_and_sync_travel_in_the_blob_and_patch() {
 }
 
 fn row(e: &mut BassSynthEngine, s: usize, source: u8, dest: u32, amt: f32, bipolar: bool) {
-    e.mod_slots[s] = crate::modulation::ModSlot::to(src(source), dest, amt, bipolar);
+    e.params.mod_slots[s] = crate::modulation::ModSlot::to(src(source), dest, amt, bipolar);
 }
 
 #[test]
@@ -688,11 +705,11 @@ fn macro_destination_sums_its_rows_then_clamps_whatever_the_order() {
 fn aux_scales_the_row_on_the_voice_path_and_inv_uses_one_minus_aux() {
     let mut e = eng();
     let s = e.mod_set_depth(src(34), 118, 0.5).unwrap().unwrap();
-    e.mod_slots[s].aux = src(WHEEL);
+    e.params.mod_slots[s].aux = src(WHEEL);
     e.note_on(57, 1.0);
     for (wheel, inv, want) in [(0.0, false, 0.0), (1.0, false, 0.5), (0.25, true, 0.375)] {
         e.set_param(1800, wheel);
-        e.mod_slots[s].aux_invert = inv;
+        e.params.mod_slots[s].aux_invert = inv;
         render(&mut e, 4800);
         assert!(
             (e.mod_live[s] - want).abs() < 1e-4,
@@ -833,8 +850,8 @@ fn sort_and_move_carry_the_rows_slew_state() {
 fn create_vibrato_swings_under_a_semitone_each_way() {
     let mut e = eng();
     let (s, _) = e.mod_vibrato().unwrap();
-    assert!(e.mod_slots[s].bipolar && e.mod_slots[s].aux == src(WHEEL));
-    let (lo, hi) = row_span(&e.mod_slots[s], false);
+    assert!(e.params.mod_slots[s].bipolar && e.params.mod_slots[s].aux == src(WHEEL));
+    let (lo, hi) = row_span(&e.params.mod_slots[s], false);
     assert!(
         (lo * 48.0 + 0.96).abs() < 1e-5 && (hi * 48.0 - 0.96).abs() < 1e-5,
         "+/-A/2 of 48 st: {lo} {hi}"
@@ -846,7 +863,7 @@ fn detune_is_centred_and_resonance_is_not() {
     let mut e = eng();
     for (dest, bi) in [(108, true), (128, true), (148, true), (183, false)] {
         let s = e.mod_assign(src(LFO1), dest).unwrap();
-        assert_eq!(e.mod_slots[s].bipolar, bi, "{dest}");
+        assert_eq!(e.params.mod_slots[s].bipolar, bi, "{dest}");
     }
 }
 
@@ -872,7 +889,7 @@ fn lock_matrix_keeps_rows_through_edits_presets_and_patches() {
         f.export_patch()
     };
     e.set_mod_locked(true);
-    let (slots, curves) = (e.mod_slots, e.mod_curves);
+    let (slots, curves) = (e.params.mod_slots, e.mod_curves);
     assert_eq!(e.mod_assign(src(MACRO1), 182), Err(MatrixError::Locked));
     assert_eq!(e.mod_set_depth(src(LFO1), 118, 0.1), Err(MatrixError::Locked));
     assert_eq!(e.mod_vibrato(), Err(MatrixError::Locked));
@@ -885,7 +902,7 @@ fn lock_matrix_keeps_rows_through_edits_presets_and_patches() {
     assert!(e.import_patch(&text));
     e.init_patch();
     assert!(
-        e.mod_slots == slots && e.mod_curves == curves,
+        e.params.mod_slots == slots && e.mod_curves == curves,
         "nothing reached the matrix"
     );
     e.set_mod_locked(false);
@@ -897,11 +914,11 @@ fn bipolar_amounts_load_as_saved() {
     let rows = "800=4\n801=117\n802=0.3\n803=1\n808=4\n809=118\n810=0.3\n811=0\n816=4\n817=137\n818=-0.7\n819=1\n";
     let mut f = eng();
     assert!(f.import_patch(&format!("{}\n{rows}", crate::patch::PATCH_MAGIC)));
-    let amounts: Vec<f32> = f.mod_slots[..3].iter().map(|m| m.amount).collect();
+    let amounts: Vec<f32> = f.params.mod_slots[..3].iter().map(|m| m.amount).collect();
     assert_eq!(amounts, [0.3, 0.3, -0.7]);
     let mut g = eng();
     assert!(g.import_patch(&f.export_patch()));
-    assert_eq!(g.mod_slots[..3], f.mod_slots[..3], "round trip");
+    assert_eq!(g.params.mod_slots[..3], f.params.mod_slots[..3], "round trip");
 }
 
 #[test]
@@ -922,25 +939,25 @@ fn limit_mod_depth_on_drop_stops_at_the_end_of_the_knob() {
     let a = e.mod_assign(src(LFO1), 118).unwrap();
     let b = e.mod_assign(src(LFO1), 117).unwrap();
     assert!(
-        (e.mod_slots[a].amount - 0.2).abs() < 1e-5,
+        (e.params.mod_slots[a].amount - 0.2).abs() < 1e-5,
         "uni: 1 - 0.8 of the knob: {}",
-        e.mod_slots[a].amount
+        e.params.mod_slots[a].amount
     );
     assert!(
-        (e.mod_slots[b].amount - 0.2).abs() < 1e-5,
+        (e.params.mod_slots[b].amount - 0.2).abs() < 1e-5,
         "bi: twice the room to the nearer end: {}",
-        e.mod_slots[b].amount
+        e.params.mod_slots[b].amount
     );
     e.set_param(200, crate::envelope::knob_to_ms(0.9));
     let t = e.mod_assign(src(LFO1), 200).unwrap();
     assert!(
-        (e.mod_slots[t].amount - 0.1).abs() < 1e-3,
+        (e.params.mod_slots[t].amount - 0.1).abs() < 1e-3,
         "env times along their knob law: {}",
-        e.mod_slots[t].amount
+        e.params.mod_slots[t].amount
     );
     e.limit_drop_depth = false;
     let c = e.mod_assign(src(MACRO1), 118).unwrap();
-    assert_eq!(e.mod_slots[c].amount, DEFAULT_DEPTH);
+    assert_eq!(e.params.mod_slots[c].amount, DEFAULT_DEPTH);
 }
 
 #[test]
@@ -1047,28 +1064,28 @@ fn warp_swap_moves_modes_amounts_spreads_and_rows() {
     }
     let rows = [(0, 134), (1, 136), (2, 2525), (40, 134), (3, 114)];
     for (s, dest) in rows {
-        e.mod_slots[s] = ModSlot::to(src(LFO1), dest, 0.5, false);
+        e.params.mod_slots[s] = ModSlot::to(src(LFO1), dest, 0.5, false);
     }
     for (id, v) in e.warp_swap_changes(1) {
         e.set_param(id, v);
     }
-    let o = e.osc_params[1];
+    let o = e.params.osc_params[1];
     assert_eq!((o.warp1_mode, o.warp2_mode), (WarpMode::HardClip, WarpMode::Sync));
     assert_eq!((o.warp1_amt, o.warp2_amt), (0.7, 0.4));
     assert_eq!((o.uni_warp1, o.uni_warp2), (0.9, 0.2));
-    let dests: Vec<u32> = rows.iter().map(|&(s, _)| e.mod_slots[s].dest).collect();
+    let dests: Vec<u32> = rows.iter().map(|&(s, _)| e.params.mod_slots[s].dest).collect();
     assert_eq!(
         dests,
         [136, 134, 2524, 136, 114],
         "rows follow their warp; OSC A's row stays"
     );
-    assert!(e.mod_slots.iter().all(|m| m.amount == 0.0 || m.amount == 0.5));
+    assert!(e.params.mod_slots.iter().all(|m| m.amount == 0.0 || m.amount == 0.5));
     // Swapping twice is a no-op
     for (id, v) in e.warp_swap_changes(1) {
         e.set_param(id, v);
     }
-    assert_eq!(e.osc_params[1].warp1_mode, WarpMode::Sync);
-    assert_eq!(e.mod_slots[0].dest, 134);
+    assert_eq!(e.params.osc_params[1].warp1_mode, WarpMode::Sync);
+    assert_eq!(e.params.mod_slots[0].dest, 134);
 }
 
 #[test]
@@ -1080,7 +1097,7 @@ fn warp_swap_moves_each_slot_cross_mod_source_and_fm_law() {
     for (id, v) in e.warp_swap_changes(1) {
         e.set_param(id, v);
     }
-    let o = e.osc_params[1].opts;
+    let o = e.params.osc_params[1].opts;
     assert_eq!(o.src, [0, XSRC_NOISE]);
     assert_eq!(o.fm_law, [FM_EXP, 0]);
     assert_eq!(e.get_param(opt_id(1, K_SRC2)), XSRC_NOISE as f32);
@@ -1145,10 +1162,10 @@ fn apply_and_delete_macros_bakes_their_offsets_into_the_knobs() {
     e.set_param(11, 1.0);
     let cut = e.mod_set_depth(src(MACRO1), 182, 0.4).unwrap().unwrap();
     let pan = e.mod_assign(src(MACRO2), 117).unwrap();
-    e.mod_slots[pan].amount = 1.0;
+    e.params.mod_slots[pan].amount = 1.0;
     let lfo = e.mod_set_depth(src(LFO1), 118, 0.3).unwrap().unwrap();
     let off = e.mod_set_depth(src(MACRO1), 183, 0.5).unwrap().unwrap();
-    e.mod_slots[off].bypass = true;
+    e.params.mod_slots[off].bypass = true;
     let res = e.get_param(183);
     let m = meta(182).unwrap();
     let want_cut = from_norm(m, to_norm(m, 1000.0) + 0.2);
@@ -1175,7 +1192,7 @@ fn apply_and_delete_macros_bakes_their_offsets_into_the_knobs() {
         assert!(!e.mod_slot_used(s), "row {s} removed");
     }
     assert!(
-        e.mod_slots[lfo].source == src(LFO1) && e.mod_slots[lfo].dest == 118,
+        e.params.mod_slots[lfo].source == src(LFO1) && e.params.mod_slots[lfo].dest == 118,
         "other rows stay"
     );
     assert_eq!(e.mod_apply_macros(), Ok(0));

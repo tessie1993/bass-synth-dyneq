@@ -759,7 +759,7 @@ fn bus_nibble(b: u16, axis: u8) -> u16 {
 
 impl BassSynthEngine {
     fn lfo_view_graph(&self, lfo: usize) -> Option<LfoGraph> {
-        self.lfo_params.get(lfo).map(LfoParams::graph_view)
+        self.params.lfo_params.get(lfo).map(LfoParams::graph_view)
     }
 
     /// Stores an edited graph: the LFO plays it from now on (a drawn-table LFO becomes Normal). The loopback
@@ -775,7 +775,7 @@ impl BassSynthEngine {
         g: LfoGraph,
         map: impl Fn(&LfoGraph, usize, &LfoGraph) -> Option<usize>,
     ) -> i32 {
-        let p = &mut self.lfo_params[lfo];
+        let p = &mut self.params.lfo_params[lfo];
         let lp = p.loop_pt;
         if let Some(i) = p.loop_index() {
             p.loop_pt = map(&p.graph, i, &g)
@@ -905,7 +905,7 @@ impl BassSynthEngine {
             }
             // the LOOP flag moves to the point nearest the pointer
             LfoEditOp::Loopback => {
-                let p = &mut self.lfo_params[lfo];
+                let p = &mut self.params.lfo_params[lfo];
                 let lp = p.loop_index();
                 p.set_loop_x(snap(fin(a[0], 0.0, 1.0), a[1], g.grid_x).min(0.995));
                 (p.loop_index() != lp) as i32
@@ -915,25 +915,25 @@ impl BassSynthEngine {
                 Some(i) => {
                     if i + 1 < g.len() {
                         self.lfo_store(lfo, g);
-                        let p = &mut self.lfo_params[lfo];
+                        let p = &mut self.params.lfo_params[lfo];
                         p.loop_pt = i as u8 + 1;
                         p.trig = LfoTrig::Envelope;
                     } else {
-                        self.lfo_params[lfo].loop_pt = 0;
+                        self.params.lfo_params[lfo].loop_pt = 0;
                     }
                     1
                 }
                 None => EDIT_REJECTED,
             },
             LfoEditOp::ClearLoopback => {
-                let p = &mut self.lfo_params[lfo];
+                let p = &mut self.params.lfo_params[lfo];
                 let changed = p.loop_index().is_some();
                 p.loop_pt = 0;
                 changed as i32
             }
             LfoEditOp::StartAtSelection => match self.first_selected(lfo, &g).map(|i| g.x[i]) {
                 Some(x) => {
-                    let p = &mut self.lfo_params[lfo];
+                    let p = &mut self.params.lfo_params[lfo];
                     p.phase = p.snapped_phase(x);
                     1
                 }
@@ -945,8 +945,8 @@ impl BassSynthEngine {
             }
             LfoEditOp::AssignBus => self.lfo_assign_bus(lfo, &g, a[0] as u8, a[1]),
             LfoEditOp::SetSync => {
-                let bpm = self.bpm;
-                let p = &mut self.lfo_params[lfo];
+                let bpm = self.params.bpm;
+                let p = &mut self.params.lfo_params[lfo];
                 let on = a[0] >= 0.5;
                 if p.bpm_sync == on {
                     return EDIT_UNCHANGED;
@@ -975,7 +975,7 @@ impl BassSynthEngine {
                 if !matches!(bit, 1 | 2 | 4) {
                     return EDIT_REJECTED;
                 }
-                let p = &mut self.lfo_params[lfo];
+                let p = &mut self.params.lfo_params[lfo];
                 p.rate_opts ^= bit;
                 p.rate_opts as i32 + 1
             }
@@ -999,7 +999,7 @@ impl BassSynthEngine {
 
     /// New grid; a graph the LFO plays is stored again, otherwise only the grid is kept for later edits.
     fn lfo_set_grid(&mut self, lfo: usize, gx: f32, gy: f32) -> i32 {
-        let p = &mut self.lfo_params[lfo];
+        let p = &mut self.params.lfo_params[lfo];
         let keep = |v: f32, cur: u8| if v >= 1.0 { v } else { cur as f32 };
         let (gx, gy) = (keep(gx, p.graph.grid_x), keep(gy, p.graph.grid_y));
         if p.graph_on || p.mode == LfoMode::Custom {
@@ -1095,7 +1095,7 @@ impl BassSynthEngine {
     /// Lowest and highest offset the matrix can put on each bus of `lfo`.
     pub fn lfo_bus_ranges(&self, lfo: usize) -> [(f32, f32); LFO_BUSSES] {
         let mut r = [(0.0_f32, 0.0_f32); LFO_BUSSES];
-        for s in &self.mod_slots {
+        for s in &self.params.mod_slots {
             if s.bypass || s.dest < LFO_BUS_PARAM_BASE {
                 continue;
             }
@@ -1117,7 +1117,7 @@ impl BassSynthEngine {
 
     /// The current frame (WT POS) of oscillator `osc`'s wavetable as a graph.
     fn wavetable_frame_graph(&self, osc: usize, grid: &LfoGraph) -> LfoGraph {
-        let o = &self.osc_params[osc];
+        let o = &self.params.osc_params[osc];
         let frames = self.wt_lib.frames(o.bank);
         let frame = (o.wt_pos.clamp(0.0, 1.0) * (frames - 1) as f32).round() as usize;
         let mut buf = [0.0_f32; WT_SIZE];
@@ -1157,7 +1157,7 @@ impl BassSynthEngine {
         if src >= NUM_LFOS || dst >= NUM_LFOS || src == dst {
             return false;
         }
-        self.lfo_params[dst] = self.lfo_params[src];
+        self.params.lfo_params[dst] = self.params.lfo_params[src];
         self.lfo_sel[dst] = 0;
         true
     }
@@ -1165,7 +1165,7 @@ impl BassSynthEngine {
     /// Matrix rows each LFO drives, as source or aux source (the tab badge).
     pub fn lfo_assignment_counts(&self) -> [u32; NUM_LFOS] {
         let mut c = [0; NUM_LFOS];
-        for s in self.mod_slots.iter().filter(|s| s.dest != 0) {
+        for s in self.params.mod_slots.iter().filter(|s| s.dest != 0) {
             for src in [s.source, s.aux] {
                 if let Some(i) = src.kind().lfo() {
                     c[i] += 1;
@@ -1235,7 +1235,7 @@ impl BassSynthEngine {
         for l in 0..NUM_LFOS {
             out[l] = at as f32;
             at += self.lfo_tails[l].write(
-                &self.lfo_params[l],
+                &self.params.lfo_params[l],
                 self.lfo_vis_x[l],
                 self.lfo_vis_y[l],
                 &mut out[at..],
@@ -1250,7 +1250,7 @@ impl BassSynthEngine {
     /// Header: point count, line pairs, output samples, graph on, grid x, grid y, loop x (-1 = none),
     /// start phase, type (0 graph, 1 Lorenz, 2 Rossler, 3 S&H, 4 path), selection count.
     pub fn lfo_view(&self, lfo: usize, width: f32, out: &mut [f32]) -> usize {
-        let (Some(p), Some(g)) = (self.lfo_params.get(lfo), self.lfo_view_graph(lfo)) else {
+        let (Some(p), Some(g)) = (self.params.lfo_params.get(lfo), self.lfo_view_graph(lfo)) else {
             return 0;
         };
         let n = g.len();
@@ -1472,11 +1472,11 @@ mod tests {
     #[test]
     fn engine_ops_store_the_graph_and_leave_custom_mode() {
         let mut e = engine();
-        e.lfo_params[2].graph_on = false;
-        e.lfo_params[2].mode = LfoMode::Custom;
+        e.params.lfo_params[2].graph_on = false;
+        e.params.lfo_params[2].mode = LfoMode::Custom;
         assert_eq!(e.lfo_edit(2, LfoEditOp::FlipV, [0.0; 5]), 1);
-        assert!(e.lfo_params[2].graph_on);
-        assert_eq!(e.lfo_params[2].mode, LfoMode::Normal);
+        assert!(e.params.lfo_params[2].graph_on);
+        assert_eq!(e.params.lfo_params[2].mode, LfoMode::Normal);
         e.lfo_load_points(2, &[(0.0, 0.0, 0.0), (0.5, 1.0, 0.0), (1.0, 0.0, 0.0)], 0.0, 0.0);
         assert_eq!(e.lfo_edit(2, LfoEditOp::AddPoint, [0.3, 0.3, 0.0, 0.0, 0.0]), 2);
         assert_eq!(e.lfo_sel[2], 0b10);
@@ -1485,7 +1485,7 @@ mod tests {
         assert_eq!(e.lfo_edit(2, LfoEditOp::Select, [1.0, 0.0, 0.0, 0.0, 0.0]), 1);
         assert_eq!(e.lfo_edit(2, LfoEditOp::Select, [1.0, 0.0, 0.0, 0.0, 0.0]), 0);
         assert_eq!(e.lfo_edit(2, LfoEditOp::SelectRect, [0.0, 0.0, 1.0, 1.0, 0.0]), 1);
-        assert_eq!(e.lfo_sel[2].count_ones() as usize, e.lfo_params[2].graph.len());
+        assert_eq!(e.lfo_sel[2].count_ones() as usize, e.params.lfo_params[2].graph.len());
     }
 
     #[test]
@@ -1493,11 +1493,11 @@ mod tests {
         let mut e = engine();
         e.lfo_edit(0, LfoEditOp::Grid, [4.0, 4.0, 0.0, 0.0, 0.0]);
         e.lfo_edit(0, LfoEditOp::Paint, [0.3, 0.6, 1.0, 1.0, 0.0]);
-        let g = e.lfo_params[0].graph;
+        let g = e.params.lfo_params[0].graph;
         assert!((g.eval(0.3) - 0.5).abs() < 1e-6, "flat snaps to the y grid");
         e.lfo_edit(0, LfoEditOp::Paint, [0.6, 1.0, 2.0, 0.0, 0.0]);
         assert!(
-            (e.lfo_params[0].graph.eval(0.625) - 0.5).abs() < 1e-5,
+            (e.params.lfo_params[0].graph.eval(0.625) - 0.5).abs() < 1e-5,
             "ramp up across the cell"
         );
         assert_eq!(
@@ -1509,20 +1509,23 @@ mod tests {
     #[test]
     fn grid_change_keeps_an_unplayed_graph_off() {
         let mut e = BassSynthEngine::new(48000.0);
-        e.lfo_params[1].graph_on = false;
-        e.lfo_params[1].mode = LfoMode::Normal;
+        e.params.lfo_params[1].graph_on = false;
+        e.params.lfo_params[1].mode = LfoMode::Normal;
         assert_eq!(e.lfo_edit(1, LfoEditOp::Grid, [16.0, 3.0, 0.0, 0.0, 0.0]), 1);
-        assert!(!e.lfo_params[1].graph_on);
-        assert_eq!((e.lfo_params[1].graph.grid_x, e.lfo_params[1].graph.grid_y), (16, 3));
+        assert!(!e.params.lfo_params[1].graph_on);
+        assert_eq!(
+            (e.params.lfo_params[1].graph.grid_x, e.params.lfo_params[1].graph.grid_y),
+            (16, 3)
+        );
         assert_eq!(e.lfo_edit(1, LfoEditOp::Grid, [0.0, 5.0, 0.0, 0.0, 0.0]), 1);
-        assert_eq!(e.lfo_params[1].graph.grid_x, 16);
+        assert_eq!(e.params.lfo_params[1].graph.grid_x, 16);
     }
 
     #[test]
     fn drag_weights_fall_with_distance_from_the_dragged_point() {
         let mut e = engine();
-        e.lfo_params[0].graph = g(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.0, 0.0), (1.0, 1.0, 0.0)]);
-        e.lfo_params[0].graph_on = true;
+        e.params.lfo_params[0].graph = g(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.0, 0.0), (1.0, 1.0, 0.0)]);
+        e.params.lfo_params[0].graph_on = true;
         e.lfo_sel[0] = 0b1110;
         let mut w = [9.0; 8];
         assert_eq!(e.lfo_drag_weights(0, 1, &mut w), 4);
@@ -1535,19 +1538,23 @@ mod tests {
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), EDIT_REJECTED);
         e.lfo_edit(0, LfoEditOp::Select, [1.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), 1);
-        assert_eq!(e.lfo_params[0].trig, LfoTrig::Envelope);
-        assert_eq!(e.lfo_params[0].loop_x(), Some(0.5));
+        assert_eq!(e.params.lfo_params[0].trig, LfoTrig::Envelope);
+        assert_eq!(e.params.lfo_params[0].loop_x(), Some(0.5));
         e.lfo_edit(0, LfoEditOp::StartAtSelection, [0.0; 5]);
-        assert_eq!(e.lfo_params[0].phase, 0.5);
+        assert_eq!(e.params.lfo_params[0].phase, 0.5);
         assert_eq!(e.lfo_edit(0, LfoEditOp::ClearLoopback, [0.0; 5]), 1);
         e.lfo_edit(0, LfoEditOp::Loopback, [0.5, 0.0, 0.0, 0.0, 0.0]);
-        let last = e.lfo_params[0].graph_view().len() as f32 - 1.0;
+        let last = e.params.lfo_params[0].graph_view().len() as f32 - 1.0;
         e.lfo_edit(0, LfoEditOp::Select, [last, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), 1);
-        assert_eq!(e.lfo_params[0].loop_x(), None, "the last point clears the loopback");
+        assert_eq!(
+            e.params.lfo_params[0].loop_x(),
+            None,
+            "the last point clears the loopback"
+        );
         e.lfo_edit(0, LfoEditOp::Loopback, [0.99, 1.0, 0.0, 0.0, 0.0]);
         assert_eq!(
-            e.lfo_params[0].loop_index(),
+            e.params.lfo_params[0].loop_index(),
             Some(last as usize - 1),
             "the flag lands on the nearest point but the last"
         );
@@ -1558,13 +1565,13 @@ mod tests {
         let mut e = engine();
         e.lfo_edit(3, LfoEditOp::Grid, [8.0, 4.0, 0.0, 0.0, 0.0]);
         e.lfo_edit(3, LfoEditOp::Random, [1.0, 0.0, 0.0, 0.0, 0.0]);
-        let f = e.lfo_params[3].graph;
+        let f = e.params.lfo_params[3].graph;
         for i in 0..f.len() {
             assert!(((f.y[i] * 4.0).round() - f.y[i] * 4.0).abs() < 1e-5);
             assert_eq!(f.curve[i], 0.0);
         }
         e.lfo_edit(3, LfoEditOp::Random, [0.0; 5]);
-        let c = e.lfo_params[3].graph;
+        let c = e.params.lfo_params[3].graph;
         assert_eq!(c.len(), 9);
         assert_eq!(c.y[0], c.y[8]);
     }
@@ -1576,9 +1583,9 @@ mod tests {
         assert_eq!(e.lfo_to_wavetable(0, 1, &mut wave), Some(NUM_WT_BANKS + 2));
         assert!((wave[WT_SIZE / 2] - 1.0).abs() < 1e-4 && (wave[0] + 1.0).abs() < 1e-4);
         assert_eq!(wave[5 * WT_SIZE + 7], wave[7]);
-        e.osc_params[0].bank = 0;
+        e.params.osc_params[0].bank = 0;
         e.lfo_edit(4, LfoEditOp::WavetableToLfo, [0.0; 5]);
-        let g = e.lfo_params[4].graph;
+        let g = e.params.lfo_params[4].graph;
         assert_eq!(g.len(), LFO_MAX_POINTS);
         assert!(g.y[..g.len()].iter().any(|&y| (y - 0.5).abs() > 0.2));
     }
@@ -1592,7 +1599,7 @@ mod tests {
         assert_eq!(e.lfo_edit(0, LfoEditOp::AssignBus, [1.0, -1.0, 0.0, 0.0, 0.0]), 1);
         assert_eq!(e.lfo_next_free_bus(0, 0), Some(2));
         assert_eq!(e.lfo_edit(0, LfoEditOp::AssignBus, [0.0, -1.0, 0.0, 0.0, 0.0]), 2);
-        let gr = e.lfo_params[0].graph;
+        let gr = e.params.lfo_params[0].graph;
         assert_eq!(gr.bus[1], 0x12);
         let mut off = [0.0; LFO_BUSSES];
         off[0] = -0.25;
@@ -1612,7 +1619,7 @@ mod tests {
         let mut e = engine();
         e.lfo_edit(0, LfoEditOp::Select, [1.0, 0.0, 0.0, 0.0, 0.0]);
         e.lfo_edit(0, LfoEditOp::AssignBus, [1.0, -1.0, 0.0, 0.0, 0.0]);
-        e.mod_slots[0] =
+        e.params.mod_slots[0] =
             crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, LFO_BUS_PARAM_BASE, -0.4, false);
         let mut out = vec![0.0; 8192];
         let len = e.lfo_view(0, 200.0, &mut out);
@@ -1626,7 +1633,7 @@ mod tests {
         let h = VIEW_HEADER + 3 * VIEW_POINT_STRIDE;
         assert!((out[h] - 0.25).abs() < 1e-6 && (out[h + 1] - 0.5).abs() < 1e-6);
         assert_eq!(out[2], 0.0, "no output curve without extras");
-        e.lfo_params[0].depth = 0.5;
+        e.params.lfo_params[0].depth = 0.5;
         e.lfo_view(0, 200.0, &mut out);
         assert!(out[2] > 32.0);
     }
@@ -1655,13 +1662,13 @@ mod tests {
     #[test]
     fn copy_and_visibility() {
         let mut e = engine();
-        e.lfo_params[1].rate_hz = 7.0;
-        e.lfo_params[1].graph_on = true;
+        e.params.lfo_params[1].rate_hz = 7.0;
+        e.params.lfo_params[1].graph_on = true;
         assert!(e.copy_lfo(1, 8));
-        assert_eq!(e.lfo_params[8].rate_hz, 7.0);
-        assert!(e.lfo_params[8].graph_on);
+        assert_eq!(e.params.lfo_params[8].rate_hz, 7.0);
+        assert!(e.params.lfo_params[8].graph_on);
         assert_eq!(e.lfo_visible_count(), 6);
-        e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Lfo6, 182, 0.5, false);
+        e.params.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Lfo6, 182, 0.5, false);
         assert_eq!(e.lfo_visible_count(), 10);
         let mut ids = [0u32; 64];
         let n = BassSynthEngine::lfo_param_ids(5, &mut ids);
@@ -1673,7 +1680,7 @@ mod tests {
         let mut e = engine();
         let pts: Vec<_> = (0..100).map(|i| (i as f32 / 99.0, (i % 2) as f32, 0.0)).collect();
         assert!(e.lfo_load_points(0, &pts, 4.0, 2.0) > 0);
-        assert_eq!(e.lfo_params[0].graph.len(), LFO_MAX_POINTS);
-        assert_eq!(e.lfo_params[0].graph.grid_y, 2);
+        assert_eq!(e.params.lfo_params[0].graph.len(), LFO_MAX_POINTS);
+        assert_eq!(e.params.lfo_params[0].graph.grid_y, 2);
     }
 }

@@ -14,7 +14,7 @@ import {
   matrixParam,
 } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
-import { LFO_OP } from './web-audio.js';
+import { LFO_OP, knobTargetLfoRate } from './web-audio.js';
 import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';
 import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
@@ -1184,30 +1184,19 @@ export function mountLfoPanel(kit) {
     const rateBox = document.createElement('div');
     rateBox.className = 'lfo2-rate';
     // BPM: the RATE knob steps through the note values the Rust engine offers (TRIP / DOT add theirs)
-    let rateList = [];
-    // The Rust engine's answer lags a drag by a round trip: the knob stays under the finger until release
-    let rateDrag = false;
     const rateName = ([d, td]) => `${LFO_SYNC_DIV_NAMES[d] || `Div ${d}`}${td === 1 ? ' T' : td === 2 ? ' D' : ''}`;
-    const rateAt = (v) => rateList[Math.round(Math.max(0, Math.min(1, v)) * Math.max(0, rateList.length - 1))];
+    const rateTarget = knobTargetLfoRate(l);
     const rateSync = createKnob(rateBox, {
       label: 'RATE',
       ...KNOB,
-      value: 0.5,
-      format: (v) => (rateList.length ? rateName(rateAt(v)) : ''),
-      onStart: () => {
-        rateDrag = true;
-        host.pushUndo();
+      host,
+      target: rateTarget,
+      read: () => host.knobValue(rateTarget),
+      format: () => {
+        const { list, cur } = host.lfoRateMenu(l);
+        return list[cur] ? rateName(list[cur]) : '';
       },
-      onChange: (v) => {
-        const e = rateAt(v);
-        if (!e) return;
-        const [div, td] = e;
-        if (Math.round(host.getParam(lfoParam(l, 5))) !== div) host.setParam(lfoParam(l, 5), div, false);
-        if (Math.round(host.getParam(lfoAuxParam(l, 3))) !== td) host.setParam(lfoAuxParam(l, 3), td, false);
-      },
-      onEnd: () => {
-        rateDrag = false;
-      },
+      onStart: () => host.pushUndo(),
     });
     const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB });
     rateRow.appendChild(rateBox);
@@ -1266,9 +1255,7 @@ export function mountLfoPanel(kit) {
     });
 
     function syncRateMenu() {
-      const { list, cur } = host.lfoRateMenu(l);
-      rateList = list;
-      if (cur >= 0 && list.length > 1 && !rateDrag) rateSync.setValue(cur / (list.length - 1));
+      rateSync.refresh();
     }
 
     function syncPane() {

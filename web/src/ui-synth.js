@@ -71,7 +71,7 @@ import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountCurveEditor } from './ui-curve-edit.js';
-import { CURVE_TARGET, NAV, NAV_PAGES, NAV_PAGE_LABELS, NAV_PAGE_SCREENS, OSC_MENU, OSC_MENU_LABELS, PITCH_ROW_LABELS, pitchParam } from './web-audio.js';
+import { CURVE_TARGET, knobTargetEnv, NAV, NAV_PAGES, NAV_PAGE_LABELS, NAV_PAGE_SCREENS, OSC_MENU, OSC_MENU_LABELS, PITCH_ROW_LABELS, pitchParam } from './web-audio.js';
 import { SOUND_STRIP, SOUND_STRIP_LABELS, SOUND_STRIP_NAMES, SOUND_STRIP_SCREENS } from './web-audio.js';
 import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
@@ -256,9 +256,9 @@ export function mountSynthUi(container, host) {
     btn.type = 'button';
     btn.className = 's2-toggle' + (accentClass ? ' ' + accentClass : '');
     btn.textContent = label;
-    btn.addEventListener('click', () => {
-      const cur = host.getParam(id) >= 0.5 ? 1 : 0;
-      host.setParam(id, cur ? 0 : 1, true);
+    btn.addEventListener('click', (e) => {
+      host.pushUndo();
+      host.toggleParam(id, e.timeStamp);
     });
     const sync = () => {
       const on = host.getParam(id) >= 0.5;
@@ -277,9 +277,9 @@ export function mountSynthUi(container, host) {
     btn.className = 's2-led-btn';
     btn.title = title || 'Toggle';
     btn.setAttribute('aria-label', title || 'Toggle');
-    btn.addEventListener('click', () => {
-      const cur = host.getParam(id) >= 0.5 ? 1 : 0;
-      host.setParam(id, cur ? 0 : 1, true);
+    btn.addEventListener('click', (e) => {
+      host.pushUndo();
+      host.toggleParam(id, e.timeStamp);
     });
     const sync = () => {
       const on = host.getParam(id) >= 0.5;
@@ -292,7 +292,7 @@ export function mountSynthUi(container, host) {
     return btn;
   }
 
-  function makeStepper(id, min, max, prefix) {
+  function makeStepper(id, prefix) {
     const wrap = document.createElement('div');
     wrap.className = 's2-stepper';
     const dec = document.createElement('button');
@@ -306,13 +306,13 @@ export function mountSynthUi(container, host) {
     inc.className = 's2-step-btn';
     inc.textContent = '+';
 
-    dec.addEventListener('click', () => {
-      const cur = Math.round(host.getParam(id));
-      host.setParam(id, Math.max(min, cur - 1), true);
+    dec.addEventListener('click', (e) => {
+      host.pushUndo();
+      host.stepParam(id, -1, e.timeStamp);
     });
-    inc.addEventListener('click', () => {
-      const cur = Math.round(host.getParam(id));
-      host.setParam(id, Math.min(max, cur + 1), true);
+    inc.addEventListener('click', (e) => {
+      host.pushUndo();
+      host.stepParam(id, 1, e.timeStamp);
     });
     const sync = () => {
       const v = Math.round(host.getParam(id));
@@ -469,6 +469,7 @@ export function mountSynthUi(container, host) {
       syncStates();
     };
     registerSync(pMode, showMode);
+    host.on('view', syncStates);
     showMode();
     return root;
   }
@@ -761,8 +762,9 @@ export function mountSynthUi(container, host) {
       };
       b.setAttribute('aria-label', aria);
       b.title = aria;
-      b.addEventListener('click', () => {
-        host.setParam(paramId, host.getParam(paramId) >= 0.5 ? 0 : 1, true);
+      b.addEventListener('click', (e) => {
+        host.pushUndo();
+        host.toggleParam(paramId, e.timeStamp);
         paint();
         sync();
       });
@@ -938,8 +940,9 @@ export function mountSynthUi(container, host) {
         }, { disabled: sel < 0 });
         popSep(menu);
         const selByp = sel >= 0 && host.getParam(matrixParam(sel, 4)) >= 0.5;
-        popItem(menu, 'Bypass Modulator' + selName, () => {
-          host.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
+        popItem(menu, 'Bypass Modulator' + selName, (e) => {
+          host.pushUndo();
+          host.toggleParam(matrixParam(sel, 4), e.timeStamp);
           rerender();
         }, { disabled: sel < 0, checked: selByp });
         popItem(menu, 'Reset Depth' + selName, () => {
@@ -971,8 +974,9 @@ export function mountSynthUi(container, host) {
       if (wtOsc >= 0) {
         const smoothId = PARAM_ID.OSC_WT_SMOOTH_BASE + wtOsc;
         const smoothOn = host.getParam(smoothId) >= 0.5;
-        const b = popItem(menu, 'Smooth position', () => {
-          host.setParam(smoothId, smoothOn ? 0 : 1, true);
+        const b = popItem(menu, 'Smooth position', (e) => {
+          host.pushUndo();
+          host.toggleParam(smoothId, e.timeStamp);
           rerender();
         }, { checked: smoothOn });
         b.title = 'Blend neighbouring frames of an imported table as WT POS moves, without changing the table';
@@ -1022,8 +1026,8 @@ export function mountSynthUi(container, host) {
   function mountParamKnob(parent, id, overrides) {
     const k = createKnob(parent, {
       label: (overrides && overrides.label) || (PARAM_META[id] ? PARAM_META[id].name : `P${id}`),
+      host,
       paramId: id,
-      value: host.getParam(id),
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || UI_THEME.sig,
       format: overrides && overrides.format,
@@ -1033,14 +1037,9 @@ export function mountSynthUi(container, host) {
       onReset: () => host.resetParam(id),
       onStart: () => host.editBegin(),
       onStep: () => host.touchUndo(id),
-      onChange: (val) => {
-        host.setParam(id, val, false);
-      },
       onEnd: () => host.editEnd(),
     });
-    registerSync(id, () => {
-      k.setValue(host.getParam(id));
-    });
+    registerSync(id, k.refresh);
     return k;
   }
 
@@ -1159,7 +1158,7 @@ export function mountSynthUi(container, host) {
   subOctLbl.className = 's2-micro-lbl';
   subOctLbl.textContent = 'OCT';
   subOctRow.appendChild(subOctLbl);
-  subOctRow.appendChild(makeStepper(PARAM_ID.SUB_OCTAVE, -3, 2));
+  subOctRow.appendChild(makeStepper(PARAM_ID.SUB_OCTAVE));
   subBody.appendChild(subOctRow);
 
   // 6 waveform selector buttons (2x3 grid)
@@ -1180,7 +1179,10 @@ export function mountSynthUi(container, host) {
     sb.className = 's2-shape-btn';
     sb.title = SUB_SHAPE_NAMES[s];
     sb.innerHTML = `<svg viewBox="0 0 24 20" class="s2-shape-svg"><path d="${subSvgPaths[s]}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    sb.addEventListener('click', () => host.setParam(PARAM_ID.SUB_SHAPE, s, true));
+    sb.addEventListener('click', (e) => {
+      host.pushUndo();
+      host.pickParam(PARAM_ID.SUB_SHAPE, s, e.timeStamp);
+    });
     subShapesGrid.appendChild(sb);
     subShapeBtns.push(sb);
   }
@@ -1533,11 +1535,11 @@ export function mountSynthUi(container, host) {
     const octWrap = document.createElement('div');
     octWrap.className = 's2-pitch-cell';
     octWrap.innerHTML = '<span class="s2-micro-lbl">OCT</span>';
-    octWrap.appendChild(makeStepper(pOct, -4, 4));
+    octWrap.appendChild(makeStepper(pOct));
     const semWrap = document.createElement('div');
     semWrap.className = 's2-pitch-cell';
     semWrap.innerHTML = '<span class="s2-micro-lbl">SEM</span>';
-    semWrap.appendChild(makeStepper(pSem, -12, 12));
+    semWrap.appendChild(makeStepper(pSem));
     // FIN and CRS: number fields that also take a dropped mod source
     const numCell = (label, id, min, max, step, digits) => {
       const cell = document.createElement('div');
@@ -1783,7 +1785,7 @@ export function mountSynthUi(container, host) {
     uniLbl.className = 's2-micro-lbl';
     uniLbl.textContent = 'UNISON';
     uniRow.appendChild(uniLbl);
-    const uniStep = makeStepper(pUni, 1, 16);
+    const uniStep = makeStepper(pUni);
     uniStep.classList.add('s2-unison-counter');
     uniRow.appendChild(uniStep);
     const stackSel = makeSelect(PARAM_ID.OSC_STACK_BASE + o, UNISON_STACK_NAMES, 's2-warp-sel s2-stack-sel');
@@ -2163,11 +2165,11 @@ export function mountSynthUi(container, host) {
 
   // Knob position, readout and param value all come from the Rust engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
-    // While the knob is dragged it keeps the position under the finger; the Rust engine's answer follows on release
-    let dragPos = null;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
-      value: host.envKnobGet(e, f),
+      host,
+      target: knobTargetEnv(e, f),
+      read: () => host.envKnobGet(e, f),
       size: 42,
       color: f >= 6 ? UI_THEME.modHi : UI_THEME.mod,
       format: (pos) => host.envKnobReadout(e, f, pos, envLevelDb),
@@ -2177,16 +2179,9 @@ export function mountSynthUi(container, host) {
       },
       onReset: () => host.resetParam(host.envKnobParam(e, f)),
       onStart: () => host.editBegin(),
-      onChange: (pos) => {
-        dragPos = pos;
-        host.envKnobSet(e, f, pos);
-      },
-      onEnd: () => {
-        host.editEnd();
-        dragPos = null;
-      },
+      onEnd: () => host.editEnd(),
     });
-    envKnobs.push(() => k.setValue(dragPos == null ? host.envKnobGet(e, f) : dragPos));
+    envKnobs.push(k.refresh);
     // Asked now so the first drag already knows which param the knob writes
     host.envKnobParam(e, f);
     const id = envKnobModDest(e, f);
@@ -2434,9 +2429,9 @@ export function mountSynthUi(container, host) {
       popItem(
         menu,
         'Legato Inverted',
-        () => {
+        (ev) => {
           host.pushUndo();
-          host.setParam(inv, host.getParam(inv) >= 0.5 ? 0 : 1, true);
+          host.toggleParam(inv, ev.timeStamp);
           rerender();
         },
         { checked: host.getParam(inv) >= 0.5 }
@@ -3185,7 +3180,7 @@ export function mountSynthUi(container, host) {
     nm.textContent = 'OSC ' + 'ABC'[o];
     head.appendChild(nm);
     row.appendChild(head);
-    const step = makeStepper(oscParam(o, 7), 1, 8);
+    const step = makeStepper(oscParam(o, 7));
     step.classList.add('s2-unison-counter');
     step.title = 'Unison voices';
     row.appendChild(step);

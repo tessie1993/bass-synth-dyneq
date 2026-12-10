@@ -598,7 +598,8 @@ impl MatrixError {
 impl BassSynthEngine {
     /// A row is in use once it has a source or a destination.
     pub fn mod_slot_used(&self, s: usize) -> bool {
-        self.mod_slots
+        self.params
+            .mod_slots
             .get(s)
             .is_some_and(|m| m.source != ModSource::None || m.dest != 0)
     }
@@ -607,7 +608,10 @@ impl BassSynthEngine {
         if src == ModSource::None || dest == 0 {
             return None;
         }
-        self.mod_slots.iter().position(|m| m.source == src && m.dest == dest)
+        self.params
+            .mod_slots
+            .iter()
+            .position(|m| m.source == src && m.dest == dest)
     }
 
     pub fn mod_free_slot(&self) -> Option<usize> {
@@ -639,7 +643,7 @@ impl BassSynthEngine {
 
     /// The row as the idle readout and the views evaluate it (no gliding).
     pub(crate) fn row_rt(&self, s: usize) -> RowRt {
-        let m = &self.mod_slots[s];
+        let m = &self.params.mod_slots[s];
         RowRt::of(
             m,
             self.mod_rt[s].key,
@@ -651,7 +655,7 @@ impl BassSynthEngine {
     /// to AMOUNT or OUTPUT on a routed row glides there.
     pub(crate) fn mod_rows_begin(&mut self) {
         for s in 0..NUM_MOD_SLOTS {
-            let m = self.mod_slots[s];
+            let m = self.params.mod_slots[s];
             let on = Self::routed(&m) && !m.bypass;
             let signed = [self.source_signed(m.source), self.source_signed(m.aux)];
             let rt = &mut self.mod_rt[s];
@@ -666,7 +670,7 @@ impl BassSynthEngine {
 
     /// Whether row `s` is evaluated this block: routed, not bypassed, and its gain (set or gliding) not zero.
     pub(crate) fn row_live(&self, s: usize) -> bool {
-        let m = &self.mod_slots[s];
+        let m = &self.params.mod_slots[s];
         let rt = &self.mod_rt[s];
         rt.on && ((m.amount * m.output).abs() >= ROW_LIVE_MIN || rt.gain.abs() >= ROW_LIVE_MIN)
     }
@@ -680,7 +684,7 @@ impl BassSynthEngine {
 
     fn mod_write(&mut self, s: usize, slot: ModSlot, curves: SlotCurves) {
         crate::mod_dest::warm(slot.dest);
-        self.mod_slots[s] = slot;
+        self.params.mod_slots[s] = slot;
         self.mod_curves[s] = curves;
         self.mod_live[s] = 0.0;
     }
@@ -694,7 +698,7 @@ impl BassSynthEngine {
                 *d = old[f as usize];
             }
         }
-        take(&mut self.mod_slots, from);
+        take(&mut self.params.mod_slots, from);
         take(&mut self.mod_curves, from);
         take(&mut self.mod_live, from);
         take(&mut self.mod_rt, from);
@@ -736,12 +740,12 @@ impl BassSynthEngine {
         let depth = if depth.is_finite() { depth.clamp(-1.0, 1.0) } else { 0.0 };
         match self.mod_find(src, dest) {
             Some(s) => {
-                self.mod_slots[s].amount = depth;
+                self.params.mod_slots[s].amount = depth;
                 Ok(Some(s))
             }
             None => {
                 let s = self.mod_new_row(src, dest, depth)?;
-                self.mod_slots[s].bipolar = dest_centred(dest);
+                self.params.mod_slots[s].bipolar = dest_centred(dest);
                 Ok(Some(s))
             }
         }
@@ -762,7 +766,7 @@ impl BassSynthEngine {
             DEFAULT_DEPTH
         };
         let s = self.mod_new_row(src, dest, depth)?;
-        self.mod_slots[s].bipolar = bipolar;
+        self.params.mod_slots[s].bipolar = bipolar;
         Ok(s)
     }
 
@@ -814,7 +818,7 @@ impl BassSynthEngine {
             n += 1;
         }
         let key = |s: &u8| {
-            let m = &self.mod_slots[*s as usize];
+            let m = &self.params.mod_slots[*s as usize];
             let (a, b) = (source_rank(m.source), m.dest);
             if by_dest {
                 (b, a)
@@ -840,7 +844,7 @@ impl BassSynthEngine {
         self.unlocked()?;
         let s = self.mod_free_slot().ok_or(MatrixError::Full)?;
         let l = (0..NUM_LFOS)
-            .find(|&l| !self.mod_slots.iter().any(|m| m.source == lfo_source(l)))
+            .find(|&l| !self.params.mod_slots.iter().any(|m| m.source == lfo_source(l)))
             .ok_or(MatrixError::NoUnusedLfo)?;
         let slot = ModSlot {
             aux: ModSource::ModWheel,
@@ -858,7 +862,7 @@ impl BassSynthEngine {
         self.mod_idle_values(&mut cur);
         let is_macro = |m: &ModSlot| matches!(m.source.kind(), SourceKind::Macro(_));
         let mut off: Vec<(u32, f32)> = Vec::new();
-        for (m, v) in self.mod_slots.iter().zip(cur) {
+        for (m, v) in self.params.mod_slots.iter().zip(cur) {
             if !Self::routed(m) || !is_macro(m) || m.bypass {
                 continue;
             }
@@ -877,7 +881,7 @@ impl BassSynthEngine {
         }
         let mut n = 0;
         for s in 0..NUM_MOD_SLOTS {
-            if Self::routed(&self.mod_slots[s]) && is_macro(&self.mod_slots[s]) {
+            if Self::routed(&self.params.mod_slots[s]) && is_macro(&self.params.mod_slots[s]) {
                 self.mod_write(s, ModSlot::default(), [ModCurve::default(); 2]);
                 n += 1;
             }
@@ -888,7 +892,8 @@ impl BassSynthEngine {
     /// Whether a row uses the mod wheel as its source or aux, bypassed or not. Without one the wheel plays its
     /// default route, Filter 1 cutoff up, which is no row: it never shows in the matrix or a saved patch.
     pub fn wheel_routed(&self) -> bool {
-        self.mod_slots
+        self.params
+            .mod_slots
             .iter()
             .any(|m| Self::routed(m) && (m.source == ModSource::ModWheel || m.aux == ModSource::ModWheel))
     }
@@ -901,7 +906,7 @@ impl BassSynthEngine {
     pub fn mod_source_counts(&self, dst: &mut [f32]) -> usize {
         let n = dst.len().min(NUM_MOD_SOURCES);
         dst[..n].fill(0.0);
-        for m in self.mod_slots.iter().filter(|m| Self::routed(m)) {
+        for m in self.params.mod_slots.iter().filter(|m| Self::routed(m)) {
             if let Some(c) = dst.get_mut(m.source as usize) {
                 *c += 1.0;
             }
@@ -911,7 +916,7 @@ impl BassSynthEngine {
 
     fn mod_rows(&self, dst: &mut [f32], pick: impl Fn(&ModSlot) -> Option<f32>) -> usize {
         let mut n = 0;
-        for (s, m) in self.mod_slots.iter().enumerate() {
+        for (s, m) in self.params.mod_slots.iter().enumerate() {
             let Some(other) = pick(m) else { continue };
             if dst.len() < (n + 1) * MOD_ROW_STRIDE {
                 break;
@@ -945,7 +950,7 @@ impl BassSynthEngine {
         }
         let mut n = 0;
         for s in 0..NUM_MOD_SLOTS {
-            if Self::routed(&self.mod_slots[s]) && pick(&self.mod_slots[s]) {
+            if Self::routed(&self.params.mod_slots[s]) && pick(&self.params.mod_slots[s]) {
                 f(self, s);
                 n += 1;
             }
@@ -955,12 +960,15 @@ impl BassSynthEngine {
 
     /// "Bypass All Destinations" of a source tile.
     pub fn mod_source_bypass(&mut self, src: ModSource, on: bool) -> usize {
-        self.mod_each(|m| m.source == src, |e, s| e.mod_slots[s].bypass = on)
+        self.mod_each(|m| m.source == src, |e, s| e.params.mod_slots[s].bypass = on)
     }
 
     /// "Bypass: <destination>" in a source tile's menu: the row from `src` into `dest`.
     pub fn mod_route_bypass(&mut self, src: ModSource, dest: u32, on: bool) -> usize {
-        self.mod_each(|m| m.source == src && m.dest == dest, |e, s| e.mod_slots[s].bypass = on)
+        self.mod_each(
+            |m| m.source == src && m.dest == dest,
+            |e, s| e.params.mod_slots[s].bypass = on,
+        )
     }
 
     /// "Remove All Destinations" of a source tile.
@@ -970,7 +978,7 @@ impl BassSynthEngine {
 
     /// "Bypass Modulator" on a control: every row into it.
     pub fn mod_dest_bypass(&mut self, dest: u32, on: bool) -> usize {
-        self.mod_each(|m| m.dest == dest, |e, s| e.mod_slots[s].bypass = on)
+        self.mod_each(|m| m.dest == dest, |e, s| e.params.mod_slots[s].bypass = on)
     }
 
     /// "Remove All Modulators" on a control.
@@ -994,7 +1002,7 @@ impl BassSynthEngine {
                 s
             }
         };
-        for m in &mut self.mod_slots {
+        for m in &mut self.params.mod_slots {
             m.source = swap_src(m.source);
             m.aux = swap_src(m.aux);
             m.dest = if m.dest == da {
@@ -1005,7 +1013,7 @@ impl BassSynthEngine {
                 m.dest
             };
         }
-        self.macros.swap(a, b);
+        self.params.macros.swap(a, b);
         true
     }
 
@@ -1027,7 +1035,7 @@ impl BassSynthEngine {
             mods: Vec::new(),
         };
         if with_mods {
-            for (s, m) in self.mod_slots.iter().enumerate() {
+            for (s, m) in self.params.mod_slots.iter().enumerate() {
                 if let Some(k) = ids.iter().position(|&id| id == m.dest).filter(|_| Self::routed(m)) {
                     clip.mods.push((ModSlot { dest: k as u32, ..*m }, self.mod_curves[s]));
                 }
@@ -1109,7 +1117,9 @@ impl BassSynthEngine {
 
     /// OUT column: the slot's output over its source range 0..1 (aux taken as full), in knob fractions.
     pub fn mod_out_graph(&self, slot: usize, dst: &mut [f32]) -> usize {
-        let Some(m) = self.mod_slots.get(slot) else { return 0 };
+        let Some(m) = self.params.mod_slots.get(slot) else {
+            return 0;
+        };
         let n = dst.len();
         for (i, y) in dst.iter_mut().enumerate() {
             let x = i as f32 / (n.max(2) - 1) as f32;
@@ -1128,7 +1138,9 @@ impl BassSynthEngine {
 
     /// CRV column: the source (or aux) transfer curve over 0..1.
     pub fn mod_curve_graph(&self, slot: usize, aux: bool, dst: &mut [f32]) -> usize {
-        let Some(m) = self.mod_slots.get(slot) else { return 0 };
+        let Some(m) = self.params.mod_slots.get(slot) else {
+            return 0;
+        };
         let (crv, bip) = if aux {
             (m.aux_curve, self.source_signed(m.aux))
         } else {
@@ -1153,11 +1165,11 @@ impl BassSynthEngine {
             envs: &envs,
             lfos: &lfos,
             lfos_y: &lfos_y,
-            macros: &self.macros,
+            macros: &self.params.macros,
             velocity: 0.0,
             note_norm: 0.0,
-            mod_wheel: self.mod_wheel,
-            aftertouch: self.aftertouch,
+            mod_wheel: self.params.mod_wheel(),
+            aftertouch: self.params.aftertouch(),
             pitch_bend: 0.5 + 0.5 * self.pitch_wheel.clamp(-1.0, 1.0),
             note_rand: [0.0; 2],
             rand_seed: 0,
@@ -1170,9 +1182,9 @@ impl BassSynthEngine {
             voice_index: 0.0,
             follow: [0.5; crate::modulation::NUM_FOLLOW_SOURCES],
             since_on: f32::INFINITY,
-            beat_s: 60.0 / self.bpm.clamp(20.0, 999.0),
+            beat_s: 60.0 / self.params.bpm.clamp(20.0, 999.0),
         };
-        for (s, (m, v)) in self.mod_slots.iter().zip(dst.iter_mut()).enumerate() {
+        for (s, (m, v)) in self.params.mod_slots.iter().zip(dst.iter_mut()).enumerate() {
             let rt = self.row_rt(s);
             let aux = (m.aux != ModSource::None).then(|| crate::source_value(m.aux, &c, rt.key));
             *v = slot_output(
@@ -1199,7 +1211,8 @@ impl BassSynthEngine {
     /// Sum of the live rows into `dest`, in knob fractions (with no note: from the global sources).
     pub fn mod_dest_value(&self, dest: u32) -> f32 {
         let cur = self.mod_current();
-        self.mod_slots
+        self.params
+            .mod_slots
             .iter()
             .zip(cur)
             .filter(|(m, _)| Self::routed(m) && !m.bypass && m.dest == dest)
@@ -1222,7 +1235,7 @@ impl BassSynthEngine {
             self.global_slots()
         };
         let mut n = 0;
-        for (s, m) in self.mod_slots.iter().enumerate() {
+        for (s, m) in self.params.mod_slots.iter().enumerate() {
             if !Self::routed(m) {
                 continue;
             }
@@ -1264,7 +1277,7 @@ impl BassSynthEngine {
     /// Low / high are the row's reach from the knob position before clamping (`row_span`); depth is AMOUNT x OUTPUT.
     pub fn mod_knob_view(&self, sel: ModSource, dst: &mut [f32]) -> usize {
         let mut n = 0;
-        for (s, m) in self.mod_slots.iter().enumerate() {
+        for (s, m) in self.params.mod_slots.iter().enumerate() {
             if !Self::routed(m) || dst.len() < (n + 1) * KNOB_ROUTE_STRIDE {
                 continue;
             }
@@ -1275,6 +1288,7 @@ impl BassSynthEngine {
                 | ((m.source == sel) as u32) << 2
                 | ((m.aux != ModSource::None) as u32) << 3;
             let others = self
+                .params
                 .mod_slots
                 .iter()
                 .enumerate()
