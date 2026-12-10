@@ -2448,8 +2448,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const dynGain = host.getParam(bPid(b, 8));
     const cx = freqToX(freq);
     const cy = enabled ? dbToY(gain) : dbToY(0);
-    const tipDb = Math.max(-24, Math.min(24, gain + dynGain));
-    const wy = dbToY(tipDb);
+    const wy = dbToY(host.rule('eq_band_tip_db', gain, dynGain));
     const qHalfSpan = host.rule('eq_q_handle_dist', q);
     return { enabled, freq, gain, q, dynGain, cx, cy, wy, qHalfSpan };
   };

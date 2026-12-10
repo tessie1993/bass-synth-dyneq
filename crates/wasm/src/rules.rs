@@ -67,6 +67,12 @@ pub extern "C" fn eq_meter_db(lin: f32) -> f32 {
     ui_law::meter_db(lin)
 }
 
+/// End of an EQ band's dynamic whisker (`ui_law::eq_band_tip_db`).
+#[no_mangle]
+pub extern "C" fn eq_band_tip_db(gain_db: f32, dyn_gain_db: f32) -> f32 {
+    ui_law::eq_band_tip_db(gain_db, dyn_gain_db)
+}
+
 #[no_mangle]
 pub extern "C" fn eq_q_handle_dist(q: f32) -> f32 {
     ui_law::eq_q_handle_dist(q)
