@@ -21,6 +21,14 @@ pub const AFTERTOUCH: u32 = 1801;
 const CONTROLLERS: [u32; 2] = [MOD_WHEEL, AFTERTOUCH];
 
 /// Every param id of the param table, each stored here.
+fn param_step_size(m: &ParamMeta) -> f32 {
+    if m.step > 0.0 {
+        m.step
+    } else {
+        1.0
+    }
+}
+
 pub fn held() -> impl Iterator<Item = u32> {
     crate::param_meta::param_table().into_iter().map(|m| m.id)
 }
@@ -942,6 +950,14 @@ impl InputQueue {
         Some((at.saturating_sub(start) as usize, input))
     }
 
+    /// The value the last queued input gives param `id`, if one does.
+    pub fn pending(&self, id: u32) -> Option<f32> {
+        self.items.iter().rev().find_map(|(_, i)| match *i {
+            MidiAction::Param { id: p, value } if p == id => Some(value),
+            _ => None,
+        })
+    }
+
     /// Every queued input, in order, whatever its time (when no block will render them, e.g. the audio is off).
     pub fn pop_any(&mut self) -> Option<Input> {
         self.items.pop_front().map(|(_, i)| i)
@@ -1197,6 +1213,61 @@ impl BassSynthEngine {
         true
     }
 
+    /// Param `id` as the page will next see it: its queued value, else its value now.
+    fn param_now(&self, id: u32) -> Option<(&'static ParamMeta, f32)> {
+        let m = meta(id)?;
+        Some((
+            m,
+            self.inputs.queue.pending(id).unwrap_or_else(|| self.params.value(id)),
+        ))
+    }
+
+    fn param_queue(&mut self, id: u32, value: f32, event_ms: f64) -> bool {
+        let at = self.input_frame(event_ms);
+        self.queue_input(at, MidiAction::Param { id, value });
+        true
+    }
+
+    /// An on/off button of param `id` at page time `event_ms`: an upper-half value goes to its minimum, else to its maximum.
+    pub fn param_toggle(&mut self, id: u32, event_ms: f64) -> bool {
+        let Some((m, cur)) = self.param_now(id) else {
+            return false;
+        };
+        let v = if cur > (m.min + m.max) * 0.5 { m.min } else { m.max };
+        self.param_queue(id, v, event_ms)
+    }
+
+    /// A stepper of param `id` at page time `event_ms`: one step (its meta step, else 1) in the sign of `dir`,
+    /// on its step grid, inside its range.
+    pub fn param_step(&mut self, id: u32, dir: f32, event_ms: f64) -> bool {
+        let Some((m, cur)) = self.param_now(id) else {
+            return false;
+        };
+        if !(dir.is_finite() && dir != 0.0) {
+            return false;
+        }
+        let step = param_step_size(m);
+        let k = ((cur - m.min) / step).round() + dir.signum();
+        let v = (m.min + k * step).clamp(m.min, m.max);
+        if v == cur {
+            return false;
+        }
+        self.param_queue(id, v, event_ms)
+    }
+
+    /// Entry `index` of the menu or segmented button of param `id` at page time `event_ms`: the `index`th step
+    /// from its minimum; false when past its maximum.
+    pub fn param_pick(&mut self, id: u32, index: u32, event_ms: f64) -> bool {
+        let Some(m) = meta(id) else {
+            return false;
+        };
+        let v = m.min + index as f32 * param_step_size(m);
+        if v > m.max + 1e-4 {
+            return false;
+        }
+        self.param_queue(id, v.min(m.max), event_ms)
+    }
+
     /// A pointer on keyboard wheel `wheel` (`knob::WHEEL_*`) at page time `event_ms`: at `y` px on its track (top
     /// `top`, `height` px tall); `release` lets go, which springs the pitch wheel back to the middle. Queues the
     /// wheel's param at the event's sample.
@@ -1312,6 +1383,100 @@ mod tests {
     }
 
     use crate::param_meta::Kind;
+
+    /// `input` given to a fresh engine, flushed; the value of `id` before and after.
+    fn after_input(id: u32, input: impl Fn(&mut BassSynthEngine) -> bool) -> Option<(f32, f32)> {
+        let mut e = BassSynthEngine::new(48_000.0);
+        let before = e.params.value(id);
+        if !input(&mut e) {
+            return None;
+        }
+        e.flush_inputs(&mut []);
+        Some((before, e.params.value(id)))
+    }
+
+    #[test]
+    fn a_toggle_flips_an_on_off_param_and_twice_flips_it_back() {
+        let mut n = 0;
+        for m in crate::param_meta::param_table().iter().filter(|m| m.kind == Kind::Bool) {
+            let (before, after) = after_input(m.id, |e| e.param_toggle(m.id, 0.0)).unwrap();
+            let want = if before > 0.5 { m.min } else { m.max };
+            let mut r = BassSynthEngine::new(48_000.0);
+            r.set_param(m.id, want);
+            assert_eq!(after, r.params.value(m.id), "param {}", m.id);
+            let (b2, a2) = after_input(m.id, |e| e.param_toggle(m.id, 0.0) && e.param_toggle(m.id, 0.0)).unwrap();
+            assert_eq!(a2, b2, "param {}", m.id);
+            n += 1;
+        }
+        assert!(n > 10);
+        assert!(after_input(99_999, |e| e.param_toggle(99_999, 0.0)).is_none());
+    }
+
+    #[test]
+    fn a_step_moves_one_step_and_stops_at_the_range() {
+        let mut n = 0;
+        for m in crate::param_meta::param_table()
+            .iter()
+            .filter(|m| m.kind == Kind::Int || m.kind == Kind::Enum)
+        {
+            let Some((before, after)) = after_input(m.id, |e| e.param_step(m.id, 1.0, 0.0)) else {
+                continue;
+            };
+            let mut r = BassSynthEngine::new(48_000.0);
+            r.set_param(m.id, (before + param_step_size(m)).min(m.max));
+            assert_eq!(after, r.params.value(m.id), "param {}", m.id);
+            n += 1;
+        }
+        assert!(n > 10);
+        let m = crate::param_meta::param_table()
+            .into_iter()
+            .find(|m| m.kind == Kind::Enum && m.max - m.min >= 2.0)
+            .unwrap();
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(m.id, m.max);
+        assert!(!e.param_step(m.id, 1.0, 0.0));
+        assert!(e.param_step(m.id, -3.0, 0.0));
+        assert!(e.param_step(m.id, -1.0, 0.0));
+        e.flush_inputs(&mut []);
+        assert_eq!(e.params.value(m.id), m.max - 2.0 * param_step_size(&m));
+        assert!(!e.param_step(m.id, 0.0, 0.0));
+        assert!(!e.param_step(99_999, 1.0, 0.0));
+    }
+
+    #[test]
+    fn a_pick_gives_the_entry_of_its_index() {
+        let m = crate::param_meta::param_table()
+            .into_iter()
+            .find(|m| m.kind == Kind::Enum && m.max - m.min >= 2.0)
+            .unwrap();
+        let count = ((m.max - m.min) / param_step_size(&m)).round() as u32 + 1;
+        for i in 0..count {
+            let (_, after) = after_input(m.id, |e| e.param_pick(m.id, i, 0.0)).unwrap();
+            assert_eq!(
+                after,
+                m.min + i as f32 * param_step_size(&m),
+                "param {} entry {i}",
+                m.id
+            );
+        }
+        assert!(after_input(m.id, |e| e.param_pick(m.id, count, 0.0)).is_none());
+        assert!(after_input(99_999, |e| e.param_pick(99_999, 0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn toggles_steps_and_picks_land_at_their_sample() {
+        let m = crate::param_meta::param_table()
+            .into_iter()
+            .find(|m| m.kind == Kind::Enum && m.max - m.min >= 2.0)
+            .unwrap();
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_clock(4096.0);
+        e.set_time_ref(4096.0 / 48_000.0, 1000.0);
+        assert!(e.param_pick(m.id, 2, 1000.0 + 37_000.0 / 48_000.0));
+        let at = e.inputs.queue.items.front().unwrap().0;
+        assert_eq!(at, e.input_frame(1000.0 + 37_000.0 / 48_000.0));
+        assert_eq!(e.inputs.queue.pending(m.id), Some(m.min + 2.0 * param_step_size(&m)));
+    }
 
     /// A value of param `id` other than `before`, inside its range.
     fn other_value(m: &ParamMeta, before: f32) -> f32 {

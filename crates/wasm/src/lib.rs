@@ -26,6 +26,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod param_input;
 mod phone_nav;
 mod preset_browser;
 

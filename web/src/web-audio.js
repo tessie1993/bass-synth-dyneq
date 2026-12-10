@@ -844,6 +844,21 @@ export class WebAudioHost {
     this._input([_aeCall('engine_wheel', [wheel >>> 0, release ? 1 : 0, Number(y) || 0, Number(top) || 0, Number(height) || 0])], at);
   }
 
+  // On/off button of param `id`: the Rust engine flips it.
+  toggleParam(id, at = performance.now()) {
+    this._input([_aeCall('engine_param_toggle', [id >>> 0])], at);
+  }
+
+  // Stepper of param `id`: the Rust engine moves it one step toward the sign of `dir`, inside its range.
+  stepParam(id, dir, at = performance.now()) {
+    this._input([_aeCall('engine_param_step', [id >>> 0, Number(dir) || 0])], at);
+  }
+
+  // Menu or segmented button of param `id`: the Rust engine gives it entry `index`.
+  pickParam(id, index, at = performance.now()) {
+    this._input([_aeCall('engine_param_pick', [id >>> 0, index >>> 0])], at);
+  }
+
   // Sets param `id` to the number a Rust call returns (a knob law only the Rust engine can evaluate).
   _setParamFrom(id, call, args) {
     if (id > 0) this._call([_aeCall(call, args), _aeCall('engine_set_param', [id, '$'])]);

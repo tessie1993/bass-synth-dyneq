@@ -2,7 +2,7 @@
 // Holds the one Rust engine. The page sends { calls: [{ call, args, put, out, len, mul, need }], id, seq, tick }:
 // each call runs exports[call](host, ...args), where host is the history host for hist_* and the Rust engine otherwise
 // ('E' in args is the Rust engine, '$' the previous call's result). put copies bytes in before the call, out copies a
-// result buffer back. Inputs (engine_param_at, engine_knob, engine_wheel, engine_key, midi_message) queue in the
+// result buffer back. Inputs (engine_param_at, engine_param_toggle/step/pick, engine_knob, engine_wheel, engine_key, midi_message) queue in the
 // Rust engine, which applies each at its sample; any other change first lets the queued inputs apply, and
 // flush applies them at once (no blocks render while the audio is off). Every tick carries telemetry and the param
 // report: the snapshot and the ids the Rust engine says changed.
@@ -10,7 +10,7 @@
 export const WORKLET_PROCESSOR_SOURCE = `
 const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
 const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_report_due|hist_create|hist_destroy)$/;
-const INPUT = /^(engine_param_at|engine_knob|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
+const INPUT = /^(engine_param_at|engine_param_toggle|engine_param_step|engine_param_pick|engine_knob|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
