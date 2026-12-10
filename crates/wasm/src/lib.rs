@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod assets;
+mod audition;
 mod clip_rec;
 mod clips;
 mod conv;
@@ -72,7 +73,7 @@ const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
 const SAMPLE_VIEW_LEN: usize = 1536;
 const FILTER_CURVE_LEN: usize = 2 * bass_synth_dsp::filter::CURVE_BINS;
-const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
+pub(crate) const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
 /// Most harmonics per frame `engine_wavetable_additive` reads.
 const WT_HARMONICS: usize = wavetable::WT_SIZE / 2;
 const SEQ_LOG_FLOATS: usize = bass_synth_dsp::seqlog::SEQ_LOG_LEN * bass_synth_dsp::seqlog::SEQ_EVENT_FLOATS;
@@ -490,23 +491,6 @@ pub unsafe extern "C" fn engine_wavetable_fallback(ptr: *mut WasmHost) -> usize 
     WT_TABLE_LEN
 }
 
-/// Band-limited preview of the 16 x 1024 table in the ext PCM buffer at `hz` for `seconds`,
-/// rendered at `sample_rate` over it; returns its length.
-#[no_mangle]
-pub unsafe extern "C" fn engine_wavetable_audition(
-    ptr: *mut WasmHost,
-    sample_rate: f32,
-    hz: f32,
-    seconds: f32,
-) -> usize {
-    let host = &mut *ptr;
-    let table = host.ext_pcm[..WT_TABLE_LEN].to_vec();
-    let out = wavetable::render_audition(&table, sample_rate, hz, seconds);
-    let n = out.len().min(USER_PCM_MAX);
-    host.ext_pcm[..n].copy_from_slice(&out[..n]);
-    n
-}
-
 /// Writes LFO `lfo`'s graph blob (on, grid x, grid y, n, then x/y/curve triples) to the ext PCM buffer; returns its length.
 #[no_mangle]
 pub unsafe extern "C" fn engine_get_lfo_graph(ptr: *mut WasmHost, lfo: u32) -> usize {
@@ -787,13 +771,6 @@ pub unsafe extern "C" fn engine_preview_write(ptr: *mut WasmHost, offset: u32, l
     let host = &mut *ptr;
     let n = (len as usize).min(USER_PCM_MAX);
     host.engine.preview.write(offset as usize, &host.ext_pcm[..n]) as u32
-}
-
-/// Plays the preview once from its start at its own rate.
-#[no_mangle]
-pub unsafe extern "C" fn engine_preview_start(ptr: *mut WasmHost, gain: f32) {
-    let g = if gain.is_finite() { gain.clamp(0.0, 4.0) } else { 1.0 };
-    (*ptr).engine.preview.start(g);
 }
 
 #[no_mangle]

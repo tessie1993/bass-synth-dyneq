@@ -2118,12 +2118,6 @@ export class WebAudioHost {
   }
 
   // Band-limited preview of a 16 x 1024 table, rendered by the Rust engine.
-  async wavetableAudition(table, sampleRate, hz, seconds) {
-    const call = _aeCall('engine_wavetable_audition', [sampleRate, hz, seconds], { put: [{ to: 'ext', data: table }], out: 'ext' });
-    const r = await this._call([call], { ask: true, quiet: true });
-    return r[0].data;
-  }
-
   supportsUserAudio() {
     return !!this._port;
   }
@@ -3036,17 +3030,26 @@ export class WebAudioHost {
   }
 
   // Plays mono PCM once through the Rust engine's preview voice.
-  previewPcm(pcm, rate, gain = 0.5) {
-    Promise.resolve(this.ensureRunning()).catch(() => {});
-    const data = Float32Array.from(pcm);
-    const max = this.userPcmMax();
-    const calls = [_aeCall('engine_preview_stop'), _aeCall('engine_preview_load', [data.length, rate], { need: true })];
-    for (let off = 0; off < data.length; off += max) {
-      const part = data.subarray(off, Math.min(data.length, off + max));
-      calls.push(_aeCall('engine_preview_write', [off, part.length], { put: [{ to: 'ext', data: part }] }));
+  // Loads a content item's audition (a wavetable `table` or a recording `pcm` at `rate`) and plays it
+  // when `play`; returns the { peak, seconds } the engine reports for it.
+  async audition({ table, pcm, rate }, play) {
+    if (play) Promise.resolve(this.ensureRunning()).catch(() => {});
+    const calls = [_aeCall('engine_preview_stop')];
+    if (table) calls.push(_aeCall('engine_audition_wavetable', [], { put: [{ to: 'ext', data: table }] }));
+    else {
+      const data = Float32Array.from(pcm);
+      const max = this.userPcmMax();
+      calls.push(_aeCall('engine_audition_load', [data.length, rate]));
+      for (let off = 0; off < data.length; off += max) {
+        const part = data.subarray(off, Math.min(data.length, off + max));
+        calls.push(_aeCall('engine_preview_write', [off, part.length], { put: [{ to: 'ext', data: part }] }));
+      }
     }
-    calls.push(_aeCall('engine_preview_start', [gain]));
-    this._call(calls, { quiet: true });
+    const at = calls.length;
+    calls.push(_aeCall('engine_audition_peak'), _aeCall('engine_audition_seconds'));
+    if (play) calls.push(_aeCall('engine_audition_start'));
+    const r = await this._call(calls, { ask: true, quiet: true });
+    return { peak: r[at], seconds: r[at + 1] };
   }
 
   stopPreview() {

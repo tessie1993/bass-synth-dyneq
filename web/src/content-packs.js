@@ -153,23 +153,11 @@ export function createContentLibrary(host, baseHref) {
     if (lib.lastAudition && lib.lastAudition.played) host.stopPreview();
   }
 
-  // `table`: the Rust engine table of a wavetable item, rendered as a short note by the Rust engine.
+  // `table`: the Rust engine table of a wavetable item; the engine renders, cuts, measures and plays it.
   async function audition(kind, item, audio, table) {
-    let peak = 0;
-    let pcm = audio.pcm;
-    let rate = audio.sampleRate;
-    if (kind === 'wavetable') {
-      rate = 44100;
-      pcm = await host.wavetableAudition(table, rate, 82.41, 0.9);
-    } else if (pcm.length > rate * 4) {
-      pcm = pcm.subarray(0, Math.round(rate * 4));
-    }
-    for (let i = 0; i < pcm.length; i += 7) peak = Math.max(peak, Math.abs(pcm[i]));
-    lib.lastAudition = { id: item.id, peak, seconds: pcm.length / rate, played: false };
-    if (!lib.previewEnabled) return;
-    const entry = lib.lastAudition;
-    entry.played = true;
-    host.previewPcm(pcm, rate, 0.5);
+    const src = kind === 'wavetable' ? { table } : { pcm: audio.pcm, rate: audio.sampleRate };
+    const { peak, seconds } = await host.audition(src, lib.previewEnabled);
+    lib.lastAudition = { id: item.id, peak, seconds, played: lib.previewEnabled };
   }
 
   function fail(slot, kind, err, o) {
