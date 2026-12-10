@@ -722,6 +722,31 @@ fn arp_rate_sync_triplet_dotted_and_hz() {
 }
 
 #[test]
+fn a_row_on_arp_rate_hz_moves_the_log_knob() {
+    use crate::modulation::{mod_slot_param_id, ModSource};
+    let mut e = arp_eng(arp::SHAPE_UP);
+    e.set_param(1901, 1.0);
+    e.set_param(1903, 0.1);
+    e.set_param(10, 1.0);
+    e.set_param(mod_slot_param_id(0, 0), ModSource::Macro1 as u8 as f32);
+    e.set_param(mod_slot_param_id(0, 1), 1903.0);
+    e.set_param(mod_slot_param_id(0, 2), 0.5);
+    e.set_param(mod_slot_param_id(0, 3), 0.0);
+    let t0 = hold(&mut e, &[A, B]);
+    run(&mut e, 48_000 * 4);
+    let on = ons(&e, t0, SRC_ARP);
+    assert!(on.len() >= 4, "{on:?}");
+    let want = SR / (0.1_f32 * 50.0).sqrt();
+    for w in on[1..].windows(2) {
+        let gap = (w[1].0 - w[0].0) as f32;
+        assert!(
+            (gap - want).abs() <= 2.0,
+            "half the knob is {want} samples a step, got {gap}: {on:?}"
+        );
+    }
+}
+
+#[test]
 fn arp_gate_sets_the_note_length() {
     for (gate, len) in [(0.5, 3000), (0.25, 1500), (1.0, 6000), (1.5, 9000)] {
         let mut e = arp_eng(arp::SHAPE_UP);

@@ -396,6 +396,38 @@ fn global_source(src: ModSource, lfos: &[LfoParams; NUM_LFOS], macro_glob: &[boo
     }
 }
 
+impl BassSynthEngine {
+    /// Per slot: it reads only engine-wide sources, so it has a value with no voice sounding.
+    pub(crate) fn global_slots(&self) -> [bool; NUM_MOD_SLOTS] {
+        let mut macro_glob = [true; NUM_MACROS];
+        for _ in 0..NUM_MACROS {
+            let mut changed = false;
+            let mac = self
+                .mod_slots
+                .iter()
+                .filter(|s| !s.bypass && (10..=17).contains(&s.dest) && s.source != ModSource::None);
+            for slot in mac {
+                let d = (slot.dest - 10) as usize;
+                if macro_glob[d]
+                    && !(global_source(slot.source, &self.lfo_params, &macro_glob)
+                        && global_source(slot.aux, &self.lfo_params, &macro_glob))
+                {
+                    macro_glob[d] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        core::array::from_fn(|i| {
+            let slot = &self.mod_slots[i];
+            global_source(slot.source, &self.lfo_params, &macro_glob)
+                && global_source(slot.aux, &self.lfo_params, &macro_glob)
+        })
+    }
+}
+
 /// Dynamic EQ destinations applied through the per-sample shift / band offsets.
 fn is_eq_voice_dest(id: u32) -> bool {
     id == 402 || (500..=709).contains(&id) && matches!((id - 500) % 30, 2 | 3 | 8)
@@ -2332,29 +2364,7 @@ impl BassSynthEngine {
             }
         }
         // Slots reading only engine-wide sources keep driving FX and EQ while no voice sounds
-        let mut macro_glob = [true; NUM_MACROS];
-        for _ in 0..NUM_MACROS {
-            let mut changed = false;
-            for &si in &mac_slots[..n_mac] {
-                let slot = &self.mod_slots[si as usize];
-                let d = (slot.dest - 10) as usize;
-                if macro_glob[d]
-                    && !(global_source(slot.source, &self.lfo_params, &macro_glob)
-                        && global_source(slot.aux, &self.lfo_params, &macro_glob))
-                {
-                    macro_glob[d] = false;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let mut glob_slot = [false; NUM_MOD_SLOTS];
-        for (g, slot) in glob_slot.iter_mut().zip(&self.mod_slots) {
-            *g = global_source(slot.source, &self.lfo_params, &macro_glob)
-                && global_source(slot.aux, &self.lfo_params, &macro_glob);
-        }
+        let glob_slot = self.global_slots();
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
         if !self.tail_render {
             let want = core::array::from_fn(|i| {
@@ -2424,7 +2434,7 @@ impl BassSynthEngine {
                 self.td_tick(&td);
             }
             if !self.tail_render {
-                let swing = (self.clip_params.swing + self.arp_extra_mod[0]).clamp(0.0, 0.75);
+                let swing = mod_dest::arp_extra(0, self.clip_params.swing, self.arp_extra_mod[0]);
                 if self.clip_trigger == seq_rack::TRIGGER_MONO {
                     self.mono_clip_launch();
                 }
@@ -2486,12 +2496,15 @@ impl BassSynthEngine {
                 ];
                 if self.arp_extra_mod != [0.0; modulation::ARP_EXTRA] {
                     let m = &self.arp_extra_mod;
-                    ap.swing = (extra0[0] + m[0]).clamp(0.0, 0.75);
-                    ap.rate_hz = (extra0[1] + m[1]).clamp(0.1, 50.0);
-                    ap.chance = (extra0[2] + m[2]).clamp(0.0, 1.0);
-                    ap.vel_decay = (extra0[3] + m[3]).clamp(0.0, 1.0);
-                    ap.vel_target = (extra0[4] + m[4]).clamp(0.0, 1.0);
-                    ap.pat.accent = (extra0[5] + m[5]).clamp(0.0, 1.0);
+                    let at = |k: usize| mod_dest::arp_extra(k, extra0[k], m[k]);
+                    [
+                        ap.swing,
+                        ap.rate_hz,
+                        ap.chance,
+                        ap.vel_decay,
+                        ap.vel_target,
+                        ap.pat.accent,
+                    ] = core::array::from_fn(at);
                 }
                 self.arp
                     .tick(&self.arp_params, self.bpm, sr, clock, &mut self.rng, &mut arp_out);
@@ -3029,25 +3042,13 @@ impl BassSynthEngine {
                             let k = ((id - 1360) % 4) as usize;
                             v.lfo_mod[li][modulation::LFO_MOD_DEPTH + k] += val;
                         }
-                        2508 | 2528 | 2548 => {
-                            let o = lazy_copy(&mut osc_mod, &osc_base);
-                            let d = &mut o[((id - 2508) / 20) as usize].gran_density;
-                            *d = (*d + val * 499.5).clamp(0.5, 500.0);
-                            any_param_mod = true;
-                        }
-                        2509 | 2529 | 2549 => {
-                            let o = lazy_copy(&mut osc_mod, &osc_base);
-                            let len = &mut o[((id - 2509) / 20) as usize].gran_len_ms;
-                            *len = (*len + val * 1998.0).clamp(2.0, 2000.0);
-                            any_param_mod = true;
-                        }
                         // 1502 is the legacy RATE DIVISION (only read by `apply_legacy`), 1902 the live
                         // rate index: rows on either drive the index the arp actually ticks with.
                         1502 | 1902 => mt.arp_rate += val * 6.0,
                         1504 => mt.arp_gate += val * 2.0,
                         1505 | 1903 | 1912 | 1921 | 1922 | 5017 => {
                             if let Some(k) = modulation::arp_extra_slot(id) {
-                                mt.arp_extra[k] += val * modulation::ARP_EXTRA_SPAN[k];
+                                mt.arp_extra[k] += val;
                             }
                         }
                         2330 | 2331 => {

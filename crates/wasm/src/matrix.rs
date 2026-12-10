@@ -138,6 +138,12 @@ pub unsafe extern "C" fn mod_vibrato(ptr: *mut WasmHost) -> i32 {
     code((*ptr).engine.mod_vibrato(), |(s, l)| (s * 16 + l) as i32)
 }
 
+/// Apply and Delete Macros: the number of rows removed, or a negative `MatrixError` code.
+#[no_mangle]
+pub unsafe extern "C" fn mod_apply_macros(ptr: *mut WasmHost) -> i32 {
+    code((*ptr).engine.mod_apply_macros(), |n| n as i32)
+}
+
 /// Destination count per source id into the ext PCM buffer; returns the number of sources.
 #[no_mangle]
 pub unsafe extern "C" fn mod_source_counts(ptr: *mut WasmHost) -> usize {

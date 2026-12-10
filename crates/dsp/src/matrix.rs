@@ -4,8 +4,9 @@
 use crate::dynamic_eq::{eq_mod_spec, EqModSpec};
 use crate::fx::{fx_mod_spec, fx_switch_spec};
 use crate::modulation::{
-    bend_segment, is_mod_dest, ModSlot, ModSource, NUM_ENVS, NUM_LFOS, NUM_MOD_SLOTS, NUM_MOD_SOURCES,
+    bend_segment, is_mod_dest, ModSlot, ModSource, SourceKind, NUM_ENVS, NUM_LFOS, NUM_MOD_SLOTS, NUM_MOD_SOURCES,
 };
+use crate::param_meta;
 use crate::{BassSynthEngine, SourceCtx};
 
 pub const MOD_CURVE_POINTS: usize = 16;
@@ -849,6 +850,41 @@ impl BassSynthEngine {
         Ok((s, l))
     }
 
+    /// Matrix menu "Apply and Delete Macros": each control a macro row drives takes that row's present offset
+    /// into its knob, along the knob's law; then every row whose source is a macro is removed. Returns how many.
+    pub fn mod_apply_macros(&mut self) -> Result<usize, MatrixError> {
+        self.unlocked()?;
+        let mut cur = [0.0; NUM_MOD_SLOTS];
+        self.mod_idle_values(&mut cur);
+        let is_macro = |m: &ModSlot| matches!(m.source.kind(), SourceKind::Macro(_));
+        let mut off: Vec<(u32, f32)> = Vec::new();
+        for (m, v) in self.mod_slots.iter().zip(cur) {
+            if !Self::routed(m) || !is_macro(m) || m.bypass {
+                continue;
+            }
+            match off.iter_mut().find(|(d, _)| *d == m.dest) {
+                Some((_, o)) => *o += v,
+                None => off.push((m.dest, v)),
+            }
+        }
+        for (dest, o) in off {
+            let Some(meta) = param_meta::meta(dest) else { continue };
+            let mut v = crate::mod_dest::offset(meta, self.get_param(dest), o);
+            if meta.kind != param_meta::Kind::Float && meta.step > 0.0 {
+                v = meta.min + ((v - meta.min) / meta.step).round() * meta.step;
+            }
+            self.set_param(dest, v);
+        }
+        let mut n = 0;
+        for s in 0..NUM_MOD_SLOTS {
+            if Self::routed(&self.mod_slots[s]) && is_macro(&self.mod_slots[s]) {
+                self.mod_write(s, ModSlot::default(), [ModCurve::default(); 2]);
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     /// Whether a row uses the mod wheel as its source or aux, bypassed or not. Without one the wheel plays its
     /// default route, Filter 1 cutoff up, which is no row: it never shows in the matrix or a saved patch.
     pub fn wheel_routed(&self) -> bool {
@@ -1172,14 +1208,19 @@ impl BassSynthEngine {
     }
 
     /// Knob rings: one entry per modulated control (see `MOD_VIEW_STRIDE`). Low / high is the summed reach of
-    /// its rows (`row_span`); current their value on the newest voice, NaN while no note plays. Rows at zero keep
-    /// their entry, inactive.
+    /// its rows (`row_span`); current their value on the newest voice. While no note plays, current sums the rows
+    /// on engine-wide sources only, NaN when the control has none. Rows at zero keep their entry, inactive.
     pub fn mod_view(&self, dst: &mut [f32]) -> usize {
         if dst.len() < MOD_VIEW_LEN {
             return 0;
         }
         let playing = self.voices.iter().any(|v| v.active);
-        let cur = self.mod_live;
+        let cur = self.mod_current();
+        let global = if playing {
+            [true; NUM_MOD_SLOTS]
+        } else {
+            self.global_slots()
+        };
         let mut n = 0;
         for (s, m) in self.mod_slots.iter().enumerate() {
             if !Self::routed(m) {
@@ -1192,7 +1233,7 @@ impl BassSynthEngine {
                         m.dest as f32,
                         0.0,
                         0.0,
-                        0.0,
+                        if playing { 0.0 } else { f32::NAN },
                         m.source as u8 as f32,
                         0.0,
                     ]);
@@ -1209,7 +1250,10 @@ impl BassSynthEngine {
             let (lo, hi) = row_span(m, self.source_signed(m.source));
             dst[o + 1] += lo;
             dst[o + 2] += hi;
-            dst[o + 3] += if playing { cur[s] } else { f32::NAN };
+            if global[s] {
+                let c = &mut dst[o + 3];
+                *c = if c.is_nan() { cur[s] } else { *c + cur[s] };
+            }
             dst[o + 5] = 1.0;
         }
         dst[0] = n as f32;
