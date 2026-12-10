@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "gitkraken": {
+      "type": "stdio",
+      "command": "gk",
+      "args": ["mcp", "--host=claude-cli"]
+    }
+  }
+}
