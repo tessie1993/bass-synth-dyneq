@@ -7,7 +7,7 @@ use crate::fx::sync;
 pub const PARAM_BASE: u32 = 5740;
 pub const PARAM_STRIDE: u32 = 40;
 /// Knobs in use per oscillator (the rest of each stride is reserved).
-pub const PARAMS: u32 = 24;
+pub const PARAMS: u32 = 27;
 pub const PARAM_END: u32 = PARAM_BASE + 2 * PARAM_STRIDE + PARAMS - 1;
 
 pub const K_XFADE: u32 = 0;
@@ -34,6 +34,10 @@ pub const K_WIN_AMOUNT: u32 = 20;
 pub const K_WIN_AMOUNT_RAND: u32 = 21;
 pub const K_WIN_SKEW: u32 = 22;
 pub const K_WIN_SKEW_RAND: u32 = 23;
+/// Spectral mode's low and high frequency markers (0..1, log 20 Hz..20 kHz) and their Smooth edges.
+pub const K_SPEC_LO: u32 = 24;
+pub const K_SPEC_HI: u32 = 25;
+pub const K_SPEC_SMOOTH: u32 = 26;
 
 /// Longest edge fade, ms.
 pub const MAX_EDGE_FADE_MS: f32 = 128.0;
@@ -96,6 +100,9 @@ pub struct SmpExtras {
     pub win_skew_rand: f32,
     /// Loop end minus loop start as the knobs set them (for `link`).
     pub link_len: f32,
+    pub spec_lo: f32,
+    pub spec_hi: f32,
+    pub spec_smooth: bool,
 }
 
 impl Default for SmpExtras {
@@ -126,6 +133,9 @@ impl Default for SmpExtras {
             win_skew: 0.0,
             win_skew_rand: 0.0,
             link_len: 1.0,
+            spec_lo: 0.0,
+            spec_hi: 1.0,
+            spec_smooth: false,
         }
     }
 }
@@ -159,6 +169,9 @@ impl SmpExtras {
             K_WIN_AMOUNT_RAND => self.win_amount_rand = v.clamp(0.0, 1.0),
             K_WIN_SKEW => self.win_skew = v.clamp(-1.0, 1.0),
             K_WIN_SKEW_RAND => self.win_skew_rand = v.clamp(0.0, 1.0),
+            K_SPEC_LO => self.spec_lo = v.clamp(0.0, 1.0),
+            K_SPEC_HI => self.spec_hi = v.clamp(0.0, 1.0),
+            K_SPEC_SMOOTH => self.spec_smooth = on,
             _ => {}
         }
     }
@@ -190,7 +203,25 @@ impl SmpExtras {
             K_WIN_AMOUNT_RAND => self.win_amount_rand,
             K_WIN_SKEW => self.win_skew,
             K_WIN_SKEW_RAND => self.win_skew_rand,
+            K_SPEC_LO => self.spec_lo,
+            K_SPEC_HI => self.spec_hi,
+            K_SPEC_SMOOTH => b(self.spec_smooth),
             _ => 0.0,
+        }
+    }
+
+    /// Gain of spectral mode's low / high frequency band at `hz`: a brick wall, or with Smooth the
+    /// magnitude of a fourth-order Butterworth high pass at the low marker and low pass at the high one.
+    #[inline]
+    pub fn spec_band(&self, hz: f32) -> f32 {
+        let (lo, hi) = (spec_hz(self.spec_lo), spec_hz(self.spec_hi));
+        if self.spec_smooth {
+            let (a, b) = ((lo / hz).powi(8), (hz / hi).powi(8));
+            1.0 / ((1.0 + a) * (1.0 + b)).sqrt()
+        } else if hz >= lo && hz <= hi {
+            1.0
+        } else {
+            0.0
         }
     }
 
@@ -199,6 +230,12 @@ impl SmpExtras {
     pub fn scan_mult(&self) -> f32 {
         SCAN_RANGES[(self.scan_range as usize).min(SCAN_RANGES.len() - 1)]
     }
+}
+
+/// Frequency of a spectral band marker at `x` (0..1).
+#[inline]
+pub fn spec_hz(x: f32) -> f32 {
+    20.0 * 1000.0_f32.powf(x.clamp(0.0, 1.0))
 }
 
 /// Parameter `id` -> (oscillator, k) when it is one of this block's knobs.
@@ -213,6 +250,8 @@ pub fn mod_field(x: &mut SmpExtras, k: u32) -> Option<&mut f32> {
         K_WIN_AMOUNT_RAND => &mut x.win_amount_rand,
         K_WIN_SKEW => &mut x.win_skew,
         K_WIN_SKEW_RAND => &mut x.win_skew_rand,
+        K_SPEC_LO => &mut x.spec_lo,
+        K_SPEC_HI => &mut x.spec_hi,
         _ => return None,
     })
 }
@@ -222,7 +261,15 @@ pub fn mod_field(x: &mut SmpExtras, k: u32) -> Option<&mut f32> {
 pub fn is_mod_key(k: u32) -> bool {
     matches!(
         k,
-        K_XFADE | K_EDGE_FADE | K_LENGTH_PCT | K_WIN_AMOUNT | K_WIN_AMOUNT_RAND | K_WIN_SKEW | K_WIN_SKEW_RAND
+        K_XFADE
+            | K_EDGE_FADE
+            | K_LENGTH_PCT
+            | K_WIN_AMOUNT
+            | K_WIN_AMOUNT_RAND
+            | K_WIN_SKEW
+            | K_WIN_SKEW_RAND
+            | K_SPEC_LO
+            | K_SPEC_HI
     )
 }
 

@@ -43,11 +43,11 @@ pub const GRAIN_SPAWN: [&str; 4] = ["Together", "Even", "Exp", "Random"];
 pub const OSC_MODE: [&str; 5] = [
     "Wavetable", "Sample", "Granular", "Spectral", "Multisample",
 ];
-pub const WARP_MODE: [&str; 34] = [
+pub const WARP_MODE: [&str; 37] = [
     "Off", "Sync", "Bend +", "Bend -", "Bend +/-", "PWM", "Asym +", "Asym -", "Flip", "Mirror", "Quantize",
     "FM (Other)", "PD (Other)", "AM (Other)", "RM (Other)", "Sine Fold", "Asym +/-", "Odd/Even", "LPF", "HPF",
     "Tube", "Soft Clip", "Hard Clip", "Diode 1", "Diode 2", "Linear Fold", "Zero-Square", "Asym", "Rectify",
-    "Sine Shaper", "Stomp Box", "Tape Sat.", "Soft Sat.", "Remap 3",
+    "Sine Shaper", "Stomp Box", "Tape Sat.", "Soft Sat.", "Remap 3", "Remap 1", "Remap 2", "Remap 4",
 ];
 pub const OSC_ROUTE: [&str; 6] = [
     "Filter 1", "Filter 2", "F1 + F2", "Main FX", "Direct Out", "None (Mod)",

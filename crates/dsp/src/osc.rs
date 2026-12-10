@@ -15,6 +15,11 @@ use crate::spectral::{self, SPEC_H};
 use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WtViewKey, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
+mod remap;
+mod shape;
+pub use remap::{default_remap_curve, RemapShape};
+use shape::Adaa;
+
 pub const MAX_UNISON: usize = 16;
 pub const NUM_STACK_MODES: u8 = 9;
 
@@ -106,7 +111,7 @@ pub const SAMPLE_ROOT_DEFAULT: f32 = 36.0;
 pub const SCAN_LOOP_START_SPAN: f32 = 0.65;
 const SAMPLE_MIN_REGION: f64 = 1.0e-4;
 
-pub const NUM_WARP_MODES: u8 = 34;
+pub const NUM_WARP_MODES: u8 = 37;
 
 /// Indices 0-15 are the original list (kept for saved patches); 16+ follow the manual's warp menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +151,9 @@ pub enum WarpMode {
     TapeSat = 31,
     SoftSat = 32,
     Remap3 = 33,
+    Remap1 = 34,
+    Remap2 = 35,
+    Remap4 = 36,
 }
 
 const WARP_ALL: [WarpMode; NUM_WARP_MODES as usize] = [
@@ -183,6 +191,9 @@ const WARP_ALL: [WarpMode; NUM_WARP_MODES as usize] = [
     WarpMode::TapeSat,
     WarpMode::SoftSat,
     WarpMode::Remap3,
+    WarpMode::Remap1,
+    WarpMode::Remap2,
+    WarpMode::Remap4,
 ];
 
 impl WarpMode {
@@ -208,6 +219,9 @@ impl WarpMode {
                 | Self::AsymPlusMinus
                 | Self::OddEven
                 | Self::Remap3
+                | Self::Remap1
+                | Self::Remap2
+                | Self::Remap4
         )
     }
 
@@ -227,6 +241,27 @@ impl WarpMode {
         )
     }
 
+    /// Memoryless shapers of the read value.
+    fn shapes(self) -> bool {
+        matches!(
+            self,
+            Self::Wavefold
+                | Self::Tube
+                | Self::SoftClip
+                | Self::HardClip
+                | Self::Diode1
+                | Self::Diode2
+                | Self::LinearFold
+                | Self::ZeroSquare
+                | Self::AsymDist
+                | Self::Rectify
+                | Self::SineShaper
+                | Self::StompBox
+                | Self::TapeSat
+                | Self::SoftSat
+        )
+    }
+
     /// Modes that move the read position.
     fn moves_phase(self) -> bool {
         matches!(
@@ -242,6 +277,9 @@ impl WarpMode {
                 | Self::Mirror
                 | Self::Quantize
                 | Self::Remap3
+                | Self::Remap1
+                | Self::Remap2
+                | Self::Remap4
                 | Self::PdFromOther
         )
     }
@@ -348,6 +386,8 @@ pub struct OscParams {
     pub opts: crate::osc_opts::OscOpts,
     /// Loop, scan and granular options (`sample_play`).
     pub sx: SmpExtras,
+    /// The drawn curve of the Remap 1, 2 and 4 warps.
+    pub remap: RemapShape,
 }
 
 impl Default for OscParams {
@@ -407,6 +447,7 @@ impl Default for OscParams {
             ms: MsParams::default(),
             opts: crate::osc_opts::OscOpts::default(),
             sx: SmpExtras::default(),
+            remap: RemapShape::default(),
         }
     }
 }
@@ -957,6 +998,7 @@ struct WarpPath {
     /// Each unison voice's warp amounts as this path last played them: a path fading out keeps them.
     held: [[f32; 2]; MAX_UNISON],
     filt: [[[f32; 2]; 2]; MAX_UNISON],
+    shapers: [[Adaa; 2]; MAX_UNISON],
     dec: [Decimator4; 2],
     /// Each unison voice's table cursor and what it was taken from: retaken only when that changes.
     cur: [WtViewCursor; MAX_UNISON],
@@ -971,6 +1013,7 @@ impl WarpPath {
             primed: false,
             held: [[0.0; 2]; MAX_UNISON],
             filt: [[[0.0; 2]; 2]; MAX_UNISON],
+            shapers: [[Adaa::NEW; 2]; MAX_UNISON],
             dec: [Decimator4::NEW; 2],
             cur: [WtViewCursor::SILENT; MAX_UNISON],
             cur_key: [((usize::MAX, 0, 0, 0), [0; 3]); MAX_UNISON],
@@ -986,6 +1029,7 @@ struct WarpRun<'a, 'b> {
     xm: [f32; 2],
     var: f32,
     sample_rate: f32,
+    remap: &'a RemapShape,
 }
 
 impl WarpPath {
@@ -1036,9 +1080,12 @@ impl WarpPath {
         let subs = if self.os { WARP_OS } else { 1 };
         let run_rate = r.sample_rate * subs as f32;
         let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
+        let shaped = self.os && (m1.shapes() || m2.shapes());
         let mut acc = [[0.0_f32; 2]; WARP_OS];
-        for (v, ((t, f), &[w1, w2])) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held).enumerate() {
+        let filt = self.filt.iter_mut().zip(self.shapers.iter_mut());
+        for (v, ((t, (f, sh)), &[w1, w2])) in taps.iter().zip(filt).zip(&self.held).enumerate() {
             let ws = WarpSet {
+                remap: r.remap,
                 m1,
                 a1: w1,
                 m2,
@@ -1047,8 +1094,10 @@ impl WarpPath {
                 var: r.var,
                 odd_even,
             };
-            let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
-            let read_inc = t.inc.abs() * rate / subs as f32;
+            let rate = read_rate(m1, w1, r.remap) * read_rate(m2, w2, r.remap);
+            // a shaper hears the table band-limited to the output rate, so what it adds starts low
+            let band = if shaped { 1 } else { subs };
+            let read_inc = t.inc.abs() * rate / band as f32;
             let key = (r.view, [t.wt.to_bits(), read_inc.to_bits(), r.smooth.to_bits()]);
             if self.cur_key[v] != key {
                 self.cur_key[v] = key;
@@ -1076,12 +1125,20 @@ impl WarpPath {
                     if let Some(e) = flip {
                         s += ws.blep(r.bank, cur, ph, e, dt);
                     }
+                    if let Some(e) = ws.quant_step(ph) {
+                        s += ws.blep_across(r.bank, cur, ph, e, dt);
+                    }
                     for &e in &corners.at[..corners.n] {
                         s += ws.blamp(r.bank, cur, ph, e, dt);
                     }
                 }
-                s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
-                s = apply_amp_warp(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                if self.os {
+                    s = sh[0].shape(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
+                    s = sh[1].shape(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                } else {
+                    s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
+                    s = apply_amp_warp(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                }
                 out[0] += s * t.gain_l;
                 out[1] += s * t.gain_r;
             }
@@ -1112,7 +1169,8 @@ struct VoiceTap {
 
 /// Both warp slots of one unison voice, as one function of the oscillator phase.
 #[derive(Clone, Copy)]
-struct WarpSet {
+struct WarpSet<'a> {
+    remap: &'a RemapShape,
     m1: WarpMode,
     a1: f32,
     m2: WarpMode,
@@ -1122,7 +1180,7 @@ struct WarpSet {
     odd_even: bool,
 }
 
-impl WarpSet {
+impl WarpSet<'_> {
     /// The table through both phase warps, Odd/Even, the flips and the sync window, at phase `p`.
     #[inline(always)]
     fn read(&self, bank: &WtView, cur: &WtViewCursor, p: f32) -> f32 {
@@ -1132,8 +1190,8 @@ impl WarpSet {
     /// `read` from any table: `table` gives the unwarped table at a phase.
     #[inline(always)]
     fn read_with(&self, p: f32, table: impl Fn(f32) -> f32) -> f32 {
-        let p1 = apply_phase_warp(p, self.m1, self.a1, self.xm[0]);
-        let p2 = apply_phase_warp(p1, self.m2, self.a2, self.xm[1]);
+        let p1 = phase_warp(p, self.m1, self.a1, self.xm[0], self.remap);
+        let p2 = phase_warp(p1, self.m2, self.a2, self.xm[1], self.remap);
         let mut s = table(p2);
         if self.odd_even {
             let opp = table((p2 + 0.5).fract());
@@ -1152,6 +1210,25 @@ impl WarpSet {
         } else {
             None
         }
+    }
+
+    /// The Quantize step nearest phase `p` after the cycle start, when that is known without
+    /// inverting a phase warp.
+    #[inline(always)]
+    fn quant_step(&self, p: f32) -> Option<f32> {
+        let amt = if self.m1 == WarpMode::Quantize {
+            self.a1
+        } else if self.m2 == WarpMode::Quantize && !self.m1.moves_phase() {
+            self.a2
+        } else {
+            return None;
+        };
+        if amt <= 1e-5 {
+            return None;
+        }
+        let steps = quant_steps(amt);
+        let k = (p * steps).round();
+        (k >= 1.0 && k < steps).then(|| k / steps)
     }
 
     /// Where in the oscillator cycle the warped read changes slope, the cycle start included, when
@@ -1203,6 +1280,18 @@ impl WarpSet {
         (after - before) * dt * r * r * r / 6.0
     }
 
+    /// `blep` for a step whose height is read either side of `edge`.
+    #[inline(always)]
+    fn blep_across(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        if d >= dt && d <= 1.0 - dt {
+            return 0.0;
+        }
+        let jump =
+            self.read(bank, cur, (edge + 1e-5).rem_euclid(1.0)) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
+        0.5 * jump * poly_blep_at(d, dt)
+    }
+
     /// PolyBLEP correction at phase `p` (step `dt` per sample) for the step the warped cycle makes at `edge`.
     #[inline(always)]
     fn blep(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
@@ -1218,6 +1307,20 @@ impl WarpSet {
         };
         let jump = self.read(bank, cur, edge) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
         0.5 * jump * pb
+    }
+}
+
+/// The polyBLEP residual at distance `d` (cycles, wrapped) past a step, for phase step `dt`.
+#[inline(always)]
+fn poly_blep_at(d: f32, dt: f32) -> f32 {
+    if d < dt {
+        let x = d / dt;
+        2.0 * x - x * x - 1.0
+    } else if d > 1.0 - dt {
+        let x = (d - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
     }
 }
 
@@ -1262,7 +1365,7 @@ pub struct OscState {
     grain_timer: f32,
     /// Samples until each unison voice's spawn of the current period (spawn patterns); negative: none due.
     grain_pending: [f32; MAX_UNISON],
-    spec_tab: [[[f32; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
+    spec_tab: Box<[[[f32; spectral::SPEC_TAB + 1]; 2]]>,
     spec_tick: u32,
     spec_fresh: bool,
     /// Frame weighting between stepped (0) and smooth (1), moving to the oscillator's WT POS
@@ -1339,7 +1442,7 @@ impl OscState {
             grains: [Grain::default(); MAX_GRAINS],
             grain_timer: 0.0,
             grain_pending: [-1.0; MAX_UNISON],
-            spec_tab: [[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
+            spec_tab: vec![[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON].into_boxed_slice(),
             spec_tick: 0,
             spec_fresh: true,
             wt_smooth: f32::NAN,
@@ -1713,6 +1816,7 @@ impl OscState {
             xm,
             var: params.sync_var,
             sample_rate,
+            remap: &params.remap,
         };
         let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r, false);
         if self.xfade > 0.0 {
@@ -1809,8 +1913,8 @@ impl OscState {
             };
             let mut s = match pos {
                 Some(pos) => {
-                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
-                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0], &params.remap);
+                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1], &params.remap);
                     let dry = read(rp + pd);
                     let s = if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
                         let opp = read(opposite_pos(rp, lo, hi) + pd);
@@ -1977,8 +2081,8 @@ impl OscState {
                 });
                 let (lo, hi) = looping.map_or((start as f64, end as f64), |(a, b)| (a as f64, b as f64));
                 let pos = layer.pos[v];
-                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
-                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0], &params.remap);
+                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1], &params.remap);
                 let rp = rp.clamp(start as f64, (end - 1) as f64);
                 let last = (end - 1) as i64;
                 // Past the zone's end a loop reaching it continues from its start; otherwise the frames read on
@@ -2322,8 +2426,8 @@ impl OscState {
             let w1v = spread_amt(w1, g.u, params.uni_warp1);
             let w2v = spread_amt(w2, g.u, params.uni_warp2);
             let (lo, hi) = looping.unwrap_or((start, end));
-            let mut rp = warp_pos(g.pos, lo, hi, params.warp1_mode, w1v, xm[0]);
-            rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+            let mut rp = warp_pos(g.pos, lo, hi, params.warp1_mode, w1v, xm[0], &params.remap);
+            rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1], &params.remap);
             let ratio = (g.rate * fm * buf_len) as f32;
             let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
             let read = |p: f64| match &xfade {
@@ -2442,9 +2546,10 @@ impl OscState {
                         *a = 0.0;
                         continue;
                     }
-                    let m = spectral::filter_mask(params.spec_filter, (h + 1) as f32 * table_freq, fc);
+                    let hz = (h + 1) as f32 * table_freq;
+                    let m = spectral::filter_mask(params.spec_filter, hz, fc);
                     let parity = if h % 2 == 0 { odd_w } else { even_w };
-                    *a *= (1.0 - mix + mix * m) * parity;
+                    *a *= (1.0 - mix + mix * m) * parity * params.sx.spec_band(hz);
                 }
                 let tab = &mut self.spec_tab[v];
                 tab[0] = tab[1];
@@ -2467,8 +2572,8 @@ impl OscState {
             self.phases[v] = (raw_p + freqs[v] / sample_rate).rem_euclid(1.0);
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, xm[0]);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, xm[1]);
+            let p1 = phase_warp(raw_p, params.warp1_mode, w1v, xm[0], &params.remap);
+            let p2 = phase_warp(p1, params.warp2_mode, w2v, xm[1], &params.remap);
             let tab = &self.spec_tab[if shared { 0 } else { v }];
             let x = p2.clamp(0.0, 1.0) * spectral::SPEC_TAB as f32;
             let i = (x as usize).min(spectral::SPEC_TAB - 1);
@@ -2502,6 +2607,7 @@ pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f
     let (m1, m2) = (params.warp1_mode, params.warp2_mode);
     let (a1, a2) = (params.warp1_amt, params.warp2_amt);
     let ws = WarpSet {
+        remap: &params.remap,
         m1,
         a1,
         m2,
@@ -2512,7 +2618,7 @@ pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f
     };
     let bank = wt_lib.view(params.bank);
     let inc = 1.0 / n as f32;
-    let rate = warp_read_rate(m1, a1) * warp_read_rate(m2, a2);
+    let rate = read_rate(m1, a1, &params.remap) * read_rate(m2, a2, &params.remap);
     let smooth = if params.wt_smooth { 1.0 } else { 0.0 };
     let cur = bank.cursor_smooth(params.wt_pos, inc * rate, smooth);
     // Until the audio thread has built the bank's levels (no block has run yet), its full-bandwidth frames
@@ -2622,6 +2728,12 @@ fn bend_k(mode: WarpMode, amt: f32) -> f32 {
     }
 }
 
+/// Steps per cycle of Quantize.
+#[inline(always)]
+fn quant_steps(amt: f32) -> f32 {
+    (32.0 - amt * 28.0).clamp(3.0, 32.0)
+}
+
 /// Share of the cycle PWM squeezes the whole wave into.
 #[inline(always)]
 fn pwm_width(amt: f32) -> f32 {
@@ -2679,6 +2791,24 @@ fn warp_read_rate(mode: WarpMode, amt: f32) -> f32 {
     }
 }
 
+/// `apply_phase_warp`, with the drawn remaps read through `remap`.
+#[inline(always)]
+fn phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32, remap: &RemapShape) -> f32 {
+    match mode {
+        WarpMode::Remap1 | WarpMode::Remap2 | WarpMode::Remap4 => remap.warp(p, mode, amt),
+        _ => apply_phase_warp(p, mode, amt, mod_val),
+    }
+}
+
+/// `warp_read_rate`, with the drawn remaps' steepest slope from `remap`.
+#[inline(always)]
+fn read_rate(mode: WarpMode, amt: f32, remap: &RemapShape) -> f32 {
+    match mode {
+        WarpMode::Remap1 | WarpMode::Remap2 | WarpMode::Remap4 => remap.read_rate(amt),
+        _ => warp_read_rate(mode, amt),
+    }
+}
+
 #[inline(always)]
 fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
     match mode {
@@ -2709,7 +2839,7 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         WarpMode::AsymPlus => warp_bend(p, 0.5 + amt * 0.42),
         WarpMode::AsymMinus => warp_bend(p, 0.5 - amt * 0.42),
         WarpMode::Quantize => {
-            let steps = (32.0 - amt * 28.0).clamp(3.0, 32.0);
+            let steps = quant_steps(amt);
             (p * steps).floor() / steps
         }
         WarpMode::Remap3 => p + (0.5 - 0.5 * (PI * p).cos() - p) * amt,
@@ -2721,7 +2851,7 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
 /// Phase warp of a sample region read as one cycle. Flip and Mirror keep their region laws: Flip
 /// plays the start of the region backwards, Mirror folds it back and forth.
 #[inline(always)]
-fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
+fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32, remap: &RemapShape) -> f32 {
     match mode {
         WarpMode::Flip | WarpMode::Mirror if amt <= 1e-5 => u,
         WarpMode::Flip => {
@@ -2740,20 +2870,21 @@ fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
                 frac
             }
         }
-        _ => apply_phase_warp(u, mode, amt, mod_val),
+        _ => phase_warp(u, mode, amt, mod_val, remap),
     }
 }
 
 /// Maps a source position through the phase-warp law inside `[lo, hi]`.
 #[inline(always)]
-fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) -> f64 {
+#[allow(clippy::too_many_arguments)]
+fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32, remap: &RemapShape) -> f64 {
     let len = hi - lo;
     // Outside the loop (the opening before LOOP START) plays as recorded.
     if len <= 0.0 || !mode.needs_cycle() || pos < lo || pos > hi {
         return pos;
     }
     let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
-    let w = region_warp(u, mode, amt, mod_val);
+    let w = region_warp(u, mode, amt, mod_val, remap);
     // Keep the position bit-exact when the warp is a no-op (the f32 round trip loses precision).
     if w == u {
         pos
@@ -3986,6 +4117,144 @@ mod osc_panel_tests {
                 after < limit && after < before - 15.0,
                 "{mode:?}: {before:.1} dBc off the harmonics unfiltered, {after:.1} band-limited"
             );
+        }
+    }
+
+    /// Every shaper warp on a saw at a 1 kHz note, half and full drive: the power off the harmonics
+    /// under 20 kHz stays 55 dB under the power on them, or under the dry note's power for a shaper
+    /// that leaves little of the note.
+    #[test]
+    fn shaper_warps_on_a_saw_keep_aliasing_55_db_down_at_1_khz() {
+        use crate::wavetable::quality_tests::off_harmonic_db_below;
+        const N: usize = 32768;
+        let bin = 683.0;
+        let hz = SR * bin as f32 / N as f32;
+        let top = (20_000.0 / SR * N as f32) as usize;
+        let dry = rms(&render_hz(&shape(SAW), hz, N, false));
+        let mut worst = Vec::new();
+        for mode in WARP_ALL.into_iter().filter(|m| m.shapes()) {
+            for amt in [0.5, 1.0] {
+                let p = OscParams {
+                    warp1_mode: mode,
+                    warp1_amt: amt,
+                    ..shape(SAW)
+                };
+                let wet = render_hz(&p, hz, N, false);
+                let db = off_harmonic_db_below(&wet, bin, top) + 20.0 * (rms(&wet) / dry).min(1.0).log10() as f64;
+                if db > -55.0 {
+                    worst.push(format!("{mode:?} {amt}: {db:.1} dBc"));
+                }
+            }
+        }
+        assert!(worst.is_empty(), "{worst:?}");
+    }
+
+    /// Quantize's steps at a 1 kHz note: the power off the harmonics under 20 kHz stays 62 dB under
+    /// the power on them.
+    #[test]
+    fn quantize_steps_keep_aliasing_62_db_down_at_1_khz() {
+        use crate::wavetable::quality_tests::off_harmonic_db_below;
+        const N: usize = 32768;
+        let bin = 683.0;
+        let hz = SR * bin as f32 / N as f32;
+        let top = (20_000.0 / SR * N as f32) as usize;
+        let mut worst = Vec::new();
+        for pos in [0.0, SAW, SQUARE, 1.0] {
+            for amt in [0.3, 0.5, 1.0] {
+                let p = OscParams {
+                    warp1_mode: WarpMode::Quantize,
+                    warp1_amt: amt,
+                    ..shape(pos)
+                };
+                let db = off_harmonic_db_below(&render_hz(&p, hz, N, false), bin, top);
+                if db > -62.0 {
+                    worst.push(format!("pos {pos} amt {amt}: {db:.1} dBc"));
+                }
+            }
+        }
+        assert!(worst.is_empty(), "{worst:?}");
+    }
+
+    /// Spectral mode playing a 40-harmonic saw sample with `p`'s knobs, its fundamental on bin `bin`
+    /// of a 32768-sample render.
+    fn spectral_saw(p: &OscParams, bin: usize) -> Vec<f32> {
+        const N: usize = 32768;
+        let len = 4096;
+        let saw: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = std::f64::consts::TAU * 16.0 * i as f64 / len as f64;
+                (1..=40).map(|h| (h as f64 * t).sin() / h as f64).sum::<f64>() as f32 * 0.5
+            })
+            .collect();
+        let mut lib = SampleLibrary::new();
+        lib.set_user(0, &saw, 16.0);
+        let p = OscParams {
+            mode: OscMode::Spectral,
+            bank: NUM_BUILTIN_SAMPLES,
+            wt_pos: 0.5,
+            ..*p
+        };
+        let wt = WavetableLibrary::new();
+        let hz = SR * bin as f32 / N as f32;
+        let mut rng = Rng::new(7);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        let all: Vec<f32> = (0..N + 4096)
+            .map(|_| {
+                osc.process_sample(&p, hz, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng)
+                    .0
+            })
+            .collect();
+        all[4096..].to_vec()
+    }
+
+    /// Spectral mode resynthesizing a 40-harmonic saw: at 130 Hz each harmonic keeps its level
+    /// within 0.3 dB, at 1 kHz the power off the harmonics under 20 kHz stays 65 dB down.
+    #[test]
+    fn spectral_mode_keeps_the_harmonic_levels_and_no_images() {
+        use crate::wavetable::quality_tests::{amplitudes, off_harmonic_db_below};
+        let low = amplitudes(&spectral_saw(&shape(0.0), 89));
+        for h in [2, 8, 16, 24, 32, 40] {
+            let db = 20.0 * (low[89 * h] * h as f64 / low[89]).log10();
+            assert!(db.abs() < 0.3, "harmonic {h}: {db:.2} dB");
+        }
+        let top = (20_000.0 / SR * 32768.0) as usize;
+        let db = off_harmonic_db_below(&spectral_saw(&shape(0.0), 683), 683.0, top);
+        assert!(db < -65.0, "{db:.1} dBc off the harmonics");
+    }
+
+    /// The low and high frequency markers keep the harmonics between them: a brick wall, or with
+    /// Smooth fourth-order Butterworth edges (-3 dB at a marker, -24 dB an octave past it).
+    #[test]
+    fn spectral_freq_lo_and_hi_band_the_resynthesis() {
+        use crate::sample_play::spec_hz;
+        use crate::wavetable::quality_tests::amplitudes;
+        let bin = 89;
+        let f0 = (SR * bin as f32 / 32768.0) as f64;
+        let x = |hz: f32| (hz / 20.0).log10() / 3.0;
+        let mut p = shape(0.0);
+        p.sx.spec_lo = x(520.0);
+        p.sx.spec_hi = x(2100.0);
+        let dry = amplitudes(&spectral_saw(&shape(0.0), bin));
+        let band = amplitudes(&spectral_saw(&p, bin));
+        let db = |h: usize, a: &[f64]| 20.0 * (a[bin * h] / dry[bin * h]).log10();
+        for h in 1..=40 {
+            let hz = h as f64 * f0;
+            let d = db(h, &band);
+            if hz > 540.0 && hz < 2050.0 {
+                assert!(d.abs() < 0.1, "harmonic {h} at {hz:.0} Hz inside: {d:.1} dB");
+            } else if hz < 500.0 || hz > 2150.0 {
+                assert!(d < -60.0, "harmonic {h} at {hz:.0} Hz outside: {d:.1} dB");
+            }
+        }
+        p.sx.spec_smooth = true;
+        p.sx.spec_lo = x(4.0 * f0 as f32);
+        p.sx.spec_hi = x(16.0 * f0 as f32);
+        assert!((spec_hz(p.sx.spec_lo) as f64 / f0 - 4.0).abs() < 1e-3);
+        let soft = amplitudes(&spectral_saw(&p, bin));
+        for (h, want) in [(2, -24.1), (4, -3.0), (8, -0.0), (16, -3.0), (32, -24.1)] {
+            let d = db(h, &soft);
+            assert!((d - want).abs() < 0.3, "harmonic {h}: {d:.2} dB, want {want}");
         }
     }
 

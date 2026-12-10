@@ -556,7 +556,7 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 168);
+        assert_eq!(n, 174);
     }
 
     #[test]

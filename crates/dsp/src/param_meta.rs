@@ -615,6 +615,9 @@ fn sample_play(t: &mut Table) {
             Float,
         );
         t.pct(b + K_WIN_SKEW_RAND, format!("{p} Grain Window Skew Rand"), 0.005);
+        t.pct(b + K_SPEC_LO, format!("{p} Spectral Freq Lo"), 0.005);
+        t.pct(b + K_SPEC_HI, format!("{p} Spectral Freq Hi"), 0.005);
+        t.toggle(b + K_SPEC_SMOOTH, format!("{p} Spectral Smooth Band"));
     }
 }
 
@@ -694,9 +697,17 @@ fn oscillators(t: &mut Table) {
         t.pct(b + 10, format!("{p} Spread"), 0.005);
         t.def(b + 11, format!("{p} Phase"), 0.0, 1.0, 0.005, "%", false, Float);
         t.pct(b + 12, format!("{p} Phase Rand"), 0.005);
-        t.choice(b + 13, format!("{p} Warp 1 Mode"), 33.0);
+        t.choice(
+            b + 13,
+            format!("{p} Warp 1 Mode"),
+            (crate::osc::NUM_WARP_MODES - 1) as f32,
+        );
         t.pct(b + 14, format!("{p} Warp 1 Amt"), 0.005);
-        t.choice(b + 15, format!("{p} Warp 2 Mode"), 33.0);
+        t.choice(
+            b + 15,
+            format!("{p} Warp 2 Mode"),
+            (crate::osc::NUM_WARP_MODES - 1) as f32,
+        );
         t.pct(b + 16, format!("{p} Warp 2 Amt"), 0.005);
         t.def(b + 17, format!("{p} Pan"), -1.0, 1.0, 0.01, "", false, Float);
         t.def(b + 18, format!("{p} Level"), 0.0, 1.25, 0.005, "%", false, Float);
