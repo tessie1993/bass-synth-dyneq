@@ -846,6 +846,20 @@ impl Roll {
         ((t * 16.0).round() as i32 - 1).clamp(0, 15)
     }
 
+    // On the note's own cell, not in the fingertip pad around it or on its resize tab.
+    fn on_note(&self, i: usize, x: f64, y: f64) -> bool {
+        let Some(n) = self.notes.get(i) else {
+            return false;
+        };
+        let r = row_of_pitch(&self.rows(), n.p);
+        let top = self.y_of_row(r as f64);
+        r >= 0
+            && y >= top
+            && y < top + self.rh
+            && x >= self.x_of_tick(n.s as f64)
+            && x < self.x_of_tick((n.s + n.l) as f64)
+    }
+
     fn erase_at(&mut self, rows: &Rows, x: f64, y: f64) -> bool {
         match self.hit_note(rows, x, y) {
             Some((i, _)) => {
@@ -1118,6 +1132,16 @@ impl Roll {
                 fx
             }
             Gest::Drag { moved: true, .. } if up => Fx::flag(FX_COMMIT),
+            Gest::Drag {
+                moved: false,
+                i,
+                x0,
+                y0,
+                ..
+            } if up && self.coarse && self.tool == TOOL_DRAW && self.on_note(i, x0, y0) => {
+                self.notes.remove(i);
+                Fx::flag(FX_COMMIT)
+            }
             Gest::Drag { moved: false, i, .. } if up => self.notes.get(i).map_or(Fx::default(), |n| Fx::audition(n.p)),
             _ => Fx::default(),
         }
@@ -1706,6 +1730,55 @@ mod tests {
         assert_eq!(r.notes[1].s, 10);
         let fx = r.up(1, x, y, true);
         assert_eq!((fx.flags, fx.pitch), (FX_COMMIT | FX_AUDITION, 48));
+    }
+
+    #[test]
+    fn a_tap_on_a_note_removes_it_on_a_touch_screen() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false), RollNote::new(0, 2, 50, 8, false)];
+        let (x, y) = (r.x_of_tick(9.0), top_of(&r, 48) + 9.0);
+        assert_eq!(r.down(1, x, y, false).flags, FX_HOLD);
+        assert_eq!(r.up(1, x, y, true).flags, FX_COMMIT);
+        assert_eq!(r.notes.len(), 1);
+        assert_eq!(r.notes[0].p, 50);
+    }
+
+    #[test]
+    fn a_tap_only_near_a_note_keeps_it_and_sounds_it() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let (x, y) = (r.x_of_tick(9.0), top_of(&r, 48) - 4.0);
+        r.down(1, x, y, false);
+        let fx = r.up(1, x, y, true);
+        assert_eq!((fx.flags, fx.pitch), (FX_AUDITION, 48));
+        assert_eq!(r.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_held_note_opens_its_menu_and_stays_on_release() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let (x, y) = (r.x_of_tick(9.0), top_of(&r, 48) + 9.0);
+        r.down(1, x, y, false);
+        assert!(r.hold(1));
+        assert_eq!(r.up(1, x, y, true).flags & FX_COMMIT, 0);
+        assert_eq!(r.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_tap_on_a_note_keeps_it_with_the_select_tool_or_a_mouse() {
+        let mut r = touch_roll(16.0);
+        r.set_tool(TOOL_SELECT);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let (x, y) = (r.x_of_tick(9.0), top_of(&r, 48) + 9.0);
+        r.down(1, x, y, false);
+        r.up(1, x, y, true);
+        assert_eq!(r.notes.len(), 1);
+        r.set_tool(TOOL_DRAW);
+        r.set_coarse(false);
+        r.down(1, x, y, false);
+        r.up(1, x, y, true);
+        assert_eq!(r.notes.len(), 1);
     }
 
     #[test]
