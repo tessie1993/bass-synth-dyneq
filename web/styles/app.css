@@ -3802,7 +3802,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 
 /* BEGIN LFOSHAPES */
 .lfo2-browser { display: flex; flex-direction: column; }
-.lfo2-browse-tools { display: flex; gap: 4px; align-items: stretch; margin-bottom: 6px; }
+.lfo2-browse-tools { display: flex; flex-shrink: 0; gap: 4px; align-items: stretch; margin-bottom: 6px; }
 .lfo2-search {
   flex: 1 1 auto;
   min-width: 0;
@@ -3815,7 +3815,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
   font-size: 14px;
 }
 .lfo2-browse-tools .s2-toggle { min-height: 44px; padding: 0 10px; }
-.lfo2-cats { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+.lfo2-cats { display: flex; flex-shrink: 0; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
 .lfo2-cat { flex: 0 0 auto; min-height: 44px; padding: 0 12px; white-space: nowrap; }
 .lfo2-browse-list { min-height: 0; }
 .lfo2-browser .lfo2-shape { min-height: 56px; }
