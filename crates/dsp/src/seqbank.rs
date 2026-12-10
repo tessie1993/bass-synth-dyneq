@@ -86,6 +86,8 @@ pub const CLIP_SET_IDS: [u32; CLIP_SET_N] = [
 pub const CLIP_SET_DEFAULTS: [f32; CLIP_SET_N] = [
     0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0,
 ];
+const CLIP_LOOP_START_AT: usize = 0;
+const CLIP_OFFSET_AT: usize = 2;
 const CLIP_LENGTH_AT: usize = 4;
 
 /// What the engine's rack holds of a clip slot that is not the selected one: settings, notes, lane points.
@@ -239,6 +241,44 @@ impl ClipSlot {
         self.lanes.retain(|p| p.lane != lane);
         self.lanes.extend(mine);
         self.lanes = sorted_lanes(&self.lanes);
+        true
+    }
+}
+
+impl ClipSlot {
+    /// Wrap Clip to Begin Here: with the clip running from `start16` to `end16` and playback starting at `off16`
+    /// (sixteenths), notes and lane points in that span move back by offset - start, those before the offset
+    /// wrapping round to the end, and the offset goes to the start. The slot's start, length and offset take
+    /// these values. False, changing nothing, when the offset already is the start.
+    pub fn wrap(&mut self, start16: i32, off16: i32, end16: i32) -> bool {
+        let max = CLIP_MAX_SIXTEENTHS as i32;
+        let end16 = end16.clamp(1, max);
+        let start16 = start16.clamp(0, end16 - 1);
+        let off16 = off16.clamp(start16, end16 - 1);
+        if off16 == start16 {
+            return false;
+        }
+        let (lo, hi, d) = (start16 * 2, end16 * 2, (off16 - start16) * 2);
+        let at = |t: i32| {
+            if (lo..hi).contains(&t) {
+                lo + (t - lo - d).rem_euclid(hi - lo)
+            } else {
+                t
+            }
+        };
+        let notes: Vec<SlotNote> = self
+            .notes
+            .iter()
+            .map(|n| SlotNote::new(at(n.s as i32), n.l as i32, n.p as i32, n.v as i32, n.m))
+            .collect();
+        self.set_notes(&notes);
+        for p in self.lanes.iter_mut() {
+            p.tick = at(p.tick as i32) as u8;
+        }
+        self.lanes = sorted_lanes(&self.lanes);
+        self.set[CLIP_LOOP_START_AT] = start16 as f32;
+        self.set[CLIP_OFFSET_AT] = start16 as f32;
+        self.set[CLIP_LENGTH_AT] = end16 as f32;
         true
     }
 }
@@ -810,6 +850,13 @@ impl SeqBanks {
         ok
     }
 
+    /// Wrap Clip to Begin Here on the active clip (`ClipSlot::wrap`).
+    pub fn wrap_clip(&mut self, start16: i32, off16: i32, end16: i32) -> bool {
+        let ok = self.active_clip_mut().wrap(start16, off16, end16);
+        self.clip.modified |= ok;
+        ok
+    }
+
     /// A macro move recorded at `tick`: the lane's point on that tick is replaced, or one is added.
     pub fn record_lane(&mut self, lane: u8, tick: i32, value: i32) -> bool {
         let at = tick.clamp(0, 255);
@@ -1236,6 +1283,52 @@ mod tests {
         assert_eq!(ClipNote::unpack(p[1]).pitch, 41);
         assert_eq!(p[2], 0.0);
         assert_eq!(c.notes.len(), 3);
+    }
+
+    #[test]
+    fn an_older_bank_with_loop_fields_loads_them_unchanged() {
+        // the clip player plays these as it always did (clip::tests::offset_starts_late_and_loop_markers_bound_the_repeat);
+        // the ruler shows the loop start as the start flag and the loop end as a mark of its own until it is cleared
+        let mut b = SeqBanks::default();
+        let c = b.active_clip_mut();
+        c.set[CLIP_LOOP_START_AT] = 1.0;
+        c.set[1] = 3.0;
+        c.set[CLIP_OFFSET_AT] = 2.0;
+        let back = SeqBanks::from_blob(&b.to_blob()).expect("blob");
+        let pairs = back.slot_pairs(KIND_CLIP);
+        let of = |id: u32| pairs.iter().find(|p| p.0 == id).map(|p| p.1);
+        assert_eq!(
+            (of(1925), of(1926), of(1927), of(1930)),
+            (Some(1.0), Some(3.0), Some(2.0), Some(16.0))
+        );
+    }
+
+    #[test]
+    fn wrap_moves_notes_and_lanes_to_begin_at_the_offset() {
+        let mut c = ClipSlot::default();
+        // start 1/16 (tick 2), offset 3/16 (tick 6), end 6/16 (tick 12); a note at tick 0 lies before the start
+        c.set_notes(&[
+            SlotNote::new(0, 1, 30, 8, false),
+            SlotNote::new(2, 2, 40, 8, false),
+            SlotNote::new(6, 2, 41, 8, true),
+            SlotNote::new(10, 4, 42, 8, false),
+        ]);
+        assert!(c.set_lane(1, &[(4, 10), (6, 60), (11, 90)]));
+        assert!(c.wrap(1, 3, 6));
+        let at: Vec<(u8, u8, bool)> = c.notes.iter().map(|n| (n.s, n.p, n.m)).collect();
+        assert_eq!(at, [(0, 30, false), (2, 41, true), (6, 42, false), (8, 40, false)]);
+        let pts: Vec<(u8, u8)> = c.lane_points(1).iter().map(|p| (p.tick, p.value)).collect();
+        assert_eq!(pts, [(2, 60), (7, 90), (10, 10)]);
+        assert_eq!(
+            (c.set[CLIP_LOOP_START_AT], c.set[CLIP_OFFSET_AT], c.length16()),
+            (1.0, 1.0, 6)
+        );
+        assert!(!c.wrap(1, 1, 6), "the offset already is the start");
+        let mut b = SeqBanks::default();
+        assert!(!b.wrap_clip(0, 0, 16));
+        b.active_clip_mut().set_notes(&[SlotNote::new(0, 1, 30, 8, false)]);
+        assert!(b.wrap_clip(0, 4, 16));
+        assert_eq!(b.active_clip().notes[0].s, 24);
     }
 
     #[test]
