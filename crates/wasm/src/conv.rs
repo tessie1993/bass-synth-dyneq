@@ -264,6 +264,33 @@ pub unsafe extern "C" fn engine_conv_ref(ptr: *mut WasmHost) -> usize {
     crate::write_text(host, &text)
 }
 
+/// The IMPULSE status line: the notice, else loading, else the length played (and where it was cut).
+pub(crate) fn conv_status_line(e: &bass_synth_dsp::BassSynthEngine, out: &mut String) {
+    out.clear();
+    if let Some(n) = &e.conv.notice {
+        out.push_str(n);
+        return;
+    }
+    let conv = e.fx.conv_module().convolver();
+    if conv.pending() || conv.state().is_some_and(|s| s.swapping()) {
+        out.push_str("Loading impulse…");
+        return;
+    }
+    let playing = conv.state().is_some_and(|s| s.has_kernel());
+    let Some(r) = e.conv.report.as_ref().filter(|r| playing && r.seconds > 0.0) else {
+        return;
+    };
+    let _ = write!(
+        out,
+        "{:.2} s {}",
+        r.seconds,
+        if r.channels == 2 { "stereo" } else { "mono" }
+    );
+    if let Some(cut) = r.cut_from_s.filter(|c| *c > 0.0) {
+        let _ = write!(out, " · cut from {cut:.1} s (longest {} s)", num(prepare::MAX_SECONDS));
+    }
+}
+
 /// What the module plays, as JSON in the text buffer: state (none, preparing, fading, playing),
 /// seconds, channels, cut (seconds it was cut from, 0 when whole), notice.
 #[no_mangle]
@@ -301,6 +328,20 @@ pub unsafe extern "C" fn engine_conv_status(ptr: *mut WasmHost) -> usize {
 mod tests {
     use super::*;
     use crate::{engine_create, engine_destroy, engine_pcm_in_reserve, engine_process, engine_set_param};
+
+    #[test]
+    fn the_status_line_is_empty_until_something_plays_and_a_notice_wins() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let mut s = String::from("old");
+            conv_status_line(&(*e).engine, &mut s);
+            assert_eq!(s, "");
+            (*e).engine.conv.notice = Some("Impulse missing".into());
+            conv_status_line(&(*e).engine, &mut s);
+            assert_eq!(s, "Impulse missing");
+            engine_destroy(e);
+        }
+    }
 
     #[test]
     fn the_page_prepares_and_the_worklet_installs_in_chunks() {

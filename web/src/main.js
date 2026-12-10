@@ -2,7 +2,7 @@
 
 import { UI_THEME } from './ui-theme.js';
 import { PARAM_ID, TELE, NAV, NAV_PAGES, NAV_PAGE_SCREENS, NAV_SCREENS, NAV_GROUPS, NAV_GROUP_LABELS, VIEW_MODES, VIEW_MODE_LABELS, VIEW_MODE_SHORT, navGroupOf, navPress, meterCellCount, meterCells } from './web-audio.js';
-import { WebAudioHost } from './web-audio.js';
+import { WebAudioHost, VIEW_WATCH } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
@@ -886,6 +886,10 @@ function bootstrapBassSynthApp() {
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;
       host.on('tick', frameSoon);
+      // The header meter is on screen while the page is: its level drives the frames while sound plays
+      const watchMeter = () => host.watchView('outMeter', VIEW_WATCH.TELEMETRY, TELE.meterOutL, !document.hidden);
+      document.addEventListener('visibilitychange', watchMeter);
+      watchMeter();
       frameSoon();
     })
     .catch((err) => {
