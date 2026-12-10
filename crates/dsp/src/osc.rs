@@ -2765,7 +2765,8 @@ fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
 #[inline(always)]
 fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) -> f64 {
     let len = hi - lo;
-    if len <= 0.0 || !mode.needs_cycle() {
+    // Outside the loop (the opening before LOOP START) plays as recorded.
+    if len <= 0.0 || !mode.needs_cycle() || pos < lo || pos > hi {
         return pos;
     }
     let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
@@ -2782,7 +2783,7 @@ fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) 
 #[inline(always)]
 fn opposite_pos(pos: f64, lo: f64, hi: f64) -> f64 {
     let len = hi - lo;
-    if len <= 0.0 {
+    if len <= 0.0 || pos < lo || pos > hi {
         pos
     } else {
         lo + (pos - lo + 0.5 * len).rem_euclid(len)
