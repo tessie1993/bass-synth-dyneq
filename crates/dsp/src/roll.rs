@@ -436,7 +436,7 @@ impl Roll {
     pub fn zoom_room(&self) -> u32 {
         let e = 1e-6;
         let mut m = 0;
-        if self.ppt > self.gw() / self.len as f64 + e {
+        if self.ppt > self.gw() / self.extent() + e {
             m |= ZOOM_OUT_X;
         }
         if self.ppt < PPT_MAX - e {
@@ -535,9 +535,18 @@ impl Roll {
         self.sx + (x - KEYS_W) / self.ppt
     }
 
+    /// Ticks the view may span: the clip, or every length the ruler can reach while it is dragged.
+    fn extent(&self) -> f64 {
+        if matches!(self.gest, Some((_, Gest::Len { .. }))) {
+            CLIP_MAX_SIXTEENTHS as f64 * 2.0
+        } else {
+            self.len as f64
+        }
+    }
+
     fn clamp_view(&mut self, rows: &Rows) {
         let gw = self.gw();
-        let len = self.len as f64;
+        let len = self.extent();
         self.ppt = self.ppt.min(PPT_MAX).max(gw / len);
         self.sx = self.sx.min((len - gw / self.ppt).max(0.0)).max(0.0);
         self.rh = self.rh.min(RH_MAX).max(RH_MIN);
@@ -1210,7 +1219,8 @@ impl Roll {
         let Some((id, g)) = &self.gest else {
             return Fx::default();
         };
-        let follows = matches!(g, Gest::Drag { moved: true, .. } | Gest::Draw { moved: true, .. });
+        let ruler = matches!(g, Gest::Len { .. });
+        let follows = ruler || matches!(g, Gest::Drag { moved: true, .. } | Gest::Draw { moved: true, .. });
         let id = *id;
         let Some(&(_, x, y)) = self
             .pts
@@ -1229,7 +1239,9 @@ impl Roll {
         } else {
             0.0
         };
-        let vy = if y > y1 - EDGE_ZONE {
+        let vy = if ruler {
+            0.0
+        } else if y > y1 - EDGE_ZONE {
             ramp(y - (y1 - EDGE_ZONE))
         } else if y < y0 + EDGE_ZONE {
             -ramp(y0 + EDGE_ZONE - y)
@@ -1646,6 +1658,34 @@ mod tests {
         let fx = r.down(1, 10.0, y, false);
         assert_eq!((fx.flags, fx.pitch), (FX_KEY, 48));
         assert_eq!(r.up(1, 10.0, y, true).vel, 0.0);
+    }
+
+    #[test]
+    fn the_ruler_shortens_without_zooming_and_lengthens_past_the_right_edge() {
+        let mut r = roll();
+        let ppt0 = r.ppt;
+        let mut out = Vec::new();
+        r.down(1, r.x_of_tick(16.0), 5.0, false);
+        r.moved(1, r.x_of_tick(8.0), 5.0);
+        r.view(0, 0, -1.0, &mut out);
+        assert_eq!(r.len_ticks(), 8);
+        assert_eq!(
+            r.ppt, ppt0,
+            "the view holds still under the finger while the length is dragged"
+        );
+        let x = r.w - 2.0;
+        r.moved(1, x, 5.0);
+        for _ in 0..60 {
+            r.edge_scroll();
+            r.view(0, 0, -1.0, &mut out);
+        }
+        assert!(
+            r.len_ticks() > 32,
+            "holding the ruler at the right edge grows the clip past the old end"
+        );
+        r.up(1, x, 5.0, true);
+        r.view(0, 0, -1.0, &mut out);
+        assert_ne!(r.zoom_room() & ZOOM_OUT_X, 0, "a longer clip can be zoomed out to");
     }
 
     #[test]
