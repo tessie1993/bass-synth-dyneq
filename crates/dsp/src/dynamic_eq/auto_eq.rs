@@ -356,15 +356,7 @@ impl AutoEqAnalyzer {
         let smooth_target = smooth_curve(&target_raw, self.smoothness_pct.max(3.5));
         let smooth_source = smooth_curve(&self.source_db, self.smoothness_pct.max(3.5));
 
-        // Normalize both spectra by their mean across 40 Hz - 12 kHz so overall loudness matches!
-        let mean_t = mean_range(&smooth_target, 10, 118);
-        let mean_s = mean_range(&smooth_source, 10, 118);
-
-        let mut residual = [0.0_f32; SPEC_BINS];
-        for i in 0..SPEC_BINS {
-            residual[i] = ((smooth_source[i] - mean_s) - (smooth_target[i] - mean_t)).clamp(-18.0, 18.0);
-        }
-
+        let mut residual = match_residual(&smooth_target, &smooth_source);
         self.fit_bands_to_residual(&mut residual, false)
     }
 
@@ -545,6 +537,38 @@ pub fn smooth_curve(input: &[f32; SPEC_BINS], smoothness_pct: f32) -> [f32; SPEC
         *out_slot = sum / w_sum.max(1e-5);
     }
     out
+}
+
+/// Correction from `target` toward `source`, matched only where the target holds content (within
+/// 48 dB of its peak, full weight within 36 dB) and level-aligned on the target's energy, so the
+/// loudest region (a bass fundamental) keeps its level and empty bands are not boosted.
+/// Boosts are capped by how far a band sits below the peak. A silent target falls back to the
+/// source shape against the mean level.
+fn match_residual(target: &[f32; SPEC_BINS], source: &[f32; SPEC_BINS]) -> [f32; SPEC_BINS] {
+    let mut residual = [0.0_f32; SPEC_BINS];
+    let peak = target[4..SPEC_BINS - 4].iter().fold(-96.0_f32, |m, &v| m.max(v));
+    if peak < -80.0 {
+        let mean_t = mean_range(target, 10, 118);
+        let mean_s = mean_range(source, 10, 118);
+        for i in 0..SPEC_BINS {
+            residual[i] = ((source[i] - mean_s) - (target[i] - mean_t)).clamp(-18.0, 18.0);
+        }
+        return residual;
+    }
+    let mut weight = [0.0_f32; SPEC_BINS];
+    let (mut num, mut den) = (0.0_f32, 0.0_f32);
+    for i in 0..SPEC_BINS {
+        weight[i] = ((target[i] - (peak - 48.0)) / 12.0).clamp(0.0, 1.0);
+        let e = 10.0_f32.powf((target[i] - peak) / 10.0) * weight[i];
+        num += e * (target[i] - source[i]);
+        den += e;
+    }
+    let offset = num / den.max(1e-9);
+    for i in 0..SPEC_BINS {
+        let lift = (12.0 - 0.375 * (peak - target[i] - 12.0)).clamp(0.0, 12.0);
+        residual[i] = ((source[i] - target[i] + offset) * weight[i]).clamp(-18.0, lift);
+    }
+    residual
 }
 
 fn mean_range(arr: &[f32; SPEC_BINS], lo: usize, hi: usize) -> f32 {

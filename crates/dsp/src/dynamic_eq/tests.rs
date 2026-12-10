@@ -367,3 +367,58 @@ fn detector_coefficients_refresh_lazily_to_the_same_values_as_the_control_tick()
         }
     }
 }
+
+fn bass_note_target(eq: &mut DynamicEq) {
+    let f0 = 65.4_f32;
+    eq.analyzer.start_analyze_target(true);
+    for n in 0..72_000 {
+        let t = n as f32 / SR;
+        let mut x = 0.0;
+        for h in 1..=10 {
+            x += (std::f32::consts::TAU * f0 * h as f32 * t).sin() * 0.4 / (h as f32).powf(1.6);
+        }
+        eq.process_sample(x, x, f0, 0.0, &Z, &Z, &Z);
+    }
+    eq.analyzer.start_analyze_target(false);
+}
+
+#[test]
+fn equalize_keeps_a_bass_fundamental_and_leaves_empty_bands_alone() {
+    for profile in 0..5 {
+        let mut eq = quiet_eq();
+        bass_note_target(&mut eq);
+        eq.analyzer.load_source_profile(profile);
+        eq.trigger_auto_eq(0);
+        let fund = eq.static_curve_db[bin_of(65.4)];
+        assert!(fund > -6.0, "profile {profile}: fundamental cut by {fund} dB");
+        for f in [3000.0, 6000.0, 12_000.0] {
+            let g = eq.static_curve_db[bin_of(f)];
+            assert!(
+                g < 3.0,
+                "profile {profile}: {f} Hz holds no content but is boosted {g} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn equalize_lifts_weak_bands_of_the_input_only_a_little() {
+    for profile in 0..5 {
+        let mut eq = quiet_eq();
+        bass_note_target(&mut eq);
+        eq.analyzer.load_source_profile(profile);
+        eq.trigger_auto_eq(0);
+        let t = eq.analyzer.target_db;
+        let peak = t.iter().fold(-96.0_f32, |m, &v| m.max(v));
+        for i in 0..SPEC_BINS {
+            if t[i] < peak - 24.0 {
+                let g = eq.static_curve_db[i];
+                assert!(
+                    g < 8.0,
+                    "profile {profile}: bin {i} sits {} dB under the peak but is lifted {g} dB",
+                    peak - t[i]
+                );
+            }
+        }
+    }
+}
