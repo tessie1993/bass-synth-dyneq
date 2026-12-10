@@ -8,6 +8,14 @@ use crate::osc_panel::{ms_id, osc_id, smp_id};
 use crate::param_meta::{from_norm, meta, to_norm};
 use crate::{BassSynthEngine, OSC_TELE_BASE, OSC_TELE_GRAINS, TELEMETRY_LEN};
 
+mod harm;
+mod wt;
+pub use harm::{
+    table_harmonics, HarmEdit, HarmOp, Row as HarmRow, HARM_BINS, HARM_FRAMES, HARM_FRAME_KINDS, HARM_MENU, HARM_OPS,
+    HARM_SAVE_LEN,
+};
+pub use wt::{frame_harmonics, frame_spectrum, spectrum_u, wt_draw_frames, WtView, SPEC_HARMONICS, WT_VIEWS};
+
 /// Floats per display item: shape, x0, y0, x1, y1, style, level.
 pub const ITEM_FLOATS: usize = 7;
 
@@ -39,8 +47,20 @@ pub enum Style {
     /// A handle that moves along the time axis only.
     HandleX = 11,
     EnvDisabled = 12,
+    /// Wavetable display: the played cycle, the table's own frames, frames a morph made, the current frame, the
+    /// floor and centre lines, the note-start phase.
+    WtWave = 13,
+    WtFrame = 14,
+    WtMorph = 15,
+    WtCurrent = 16,
+    WtGrid = 17,
+    WtPhase = 18,
+    /// Harmonic editor: level bars, phase bars, the cursor.
+    HarmLevel = 19,
+    HarmPhase = 20,
+    HarmCursor = 21,
 }
-pub const STYLES: [&str; 13] = [
+pub const STYLES: [&str; 22] = [
     "WAVE",
     "OUTSIDE",
     "MARKER",
@@ -54,6 +74,15 @@ pub const STYLES: [&str; 13] = [
     "HANDLE",
     "HANDLE_X",
     "ENV_DISABLED",
+    "WT_WAVE",
+    "WT_FRAME",
+    "WT_MORPH",
+    "WT_CURRENT",
+    "WT_GRID",
+    "WT_PHASE",
+    "HARM_LEVEL",
+    "HARM_PHASE",
+    "HARM_CURSOR",
 ];
 
 /// Pointer phases the shell forwards.
@@ -109,6 +138,8 @@ const HANDLE_GRAB: f32 = 10.0;
 const HANDLE_R: f32 = 3.5;
 /// Shortest region and loop the marker drags leave.
 const MIN_REGION: f32 = 0.001;
+/// Px a press on the wavetable display may move and still be a tap (which turns the view).
+const TAP_SLOP: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
@@ -130,6 +161,9 @@ enum Drag {
     WtPos {
         v0: f32,
         val: f32,
+        /// Where the press was, in px, and whether it has moved past `TAP_SLOP` (a drag, not a tap).
+        at: (f32, f32),
+        moved: bool,
     },
     Env {
         handle: usize,
@@ -155,6 +189,8 @@ pub struct OscDisplay {
     /// Visible part of the spectral frequency axis (log scale, 0 lowest bin .. 1 highest).
     pub f_lo: f32,
     pub f_hi: f32,
+    /// What the wavetable display shows.
+    pub wt: WtView,
     drag: Drag,
     cache: SourceCache,
 }
@@ -166,6 +202,7 @@ impl Default for OscDisplay {
             hi: 1.0,
             f_lo: 0.0,
             f_hi: 1.0,
+            wt: WtView::Wave,
             drag: Drag::None,
             cache: SourceCache::default(),
         }
@@ -212,6 +249,29 @@ fn position(p: &OscParams) -> Option<f32> {
 }
 
 impl OscDisplay {
+    /// The display of oscillator `osc` as a page opens: OSC A shows its frames, the others their cycle.
+    pub fn for_osc(osc: usize) -> Self {
+        let wt = if osc == 0 { WtView::Frames } else { WtView::Wave };
+        Self { wt, ..Self::default() }
+    }
+
+    /// The wavetable display of oscillator `osc` in its view (`wt`) for a `w` x `h` canvas into `out`
+    /// (`ITEM_FLOATS` per item); returns the item count. Empty outside the Wavetable mode.
+    pub fn wt_view(&self, e: &BassSynthEngine, osc: usize, w: f32, h: f32, out: &mut [f32]) -> usize {
+        let Some(p) = e.osc_params.get(osc) else {
+            return 0;
+        };
+        if p.mode != OscMode::Wavetable || !(w >= 1.0 && h >= 1.0) {
+            return 0;
+        }
+        let mut o = Out { buf: out, n: 0 };
+        match self.wt {
+            WtView::Wave => wt::wave(e, osc, w, h, &mut o),
+            view => wt::frames(e, p.bank, p.wt_pos, (w, h), view, &mut o),
+        }
+        o.n
+    }
+
     fn span(&self) -> f32 {
         (self.hi - self.lo).max(MIN_SPAN)
     }
@@ -380,22 +440,38 @@ impl OscDisplay {
         let u = (xy.0 / size.0.max(1.0)).clamp(0.0, 1.0);
         let v = (xy.1 / size.1.max(1.0)).clamp(0.0, 1.0);
         match phase {
-            Pointer::Down => self.down(&p, osc, u, v),
+            Pointer::Down => self.down(&p, osc, (u, v), xy),
             Pointer::Move => {
+                if let Drag::WtPos { at, moved, .. } = &mut self.drag {
+                    *moved = *moved || (xy.0 - at.0).hypot(xy.1 - at.1) > TAP_SLOP;
+                    if !*moved {
+                        return Gesture::None;
+                    }
+                }
                 self.drag_to(&p, osc, u, v, edits);
                 Gesture::None
             }
             Pointer::Up => {
+                let tap = matches!(self.drag, Drag::WtPos { moved: false, .. });
                 self.drag = Drag::None;
+                if tap {
+                    self.wt = self.wt.next();
+                    return Gesture::View;
+                }
                 Gesture::None
             }
             Pointer::Reset => self.reset(&p, osc, u, edits),
         }
     }
 
-    fn down(&mut self, p: &OscParams, osc: usize, u: f32, v: f32) -> Gesture {
+    fn down(&mut self, p: &OscParams, osc: usize, (u, v): (f32, f32), at: (f32, f32)) -> Gesture {
         if p.mode == OscMode::Wavetable {
-            self.drag = Drag::WtPos { v0: v, val: p.wt_pos };
+            self.drag = Drag::WtPos {
+                v0: v,
+                val: p.wt_pos,
+                at,
+                moved: false,
+            };
             return Gesture::Edit;
         }
         if !sample_based(p.mode) {
@@ -440,7 +516,7 @@ impl OscDisplay {
         let at = self.p_of(u).clamp(0.0, 1.0);
         match self.drag {
             Drag::None | Drag::Env { .. } => {}
-            Drag::WtPos { v0, val } => edits.push((osc_id(osc, 6), (val + v0 - v).clamp(0.0, 1.0))),
+            Drag::WtPos { v0, val, .. } => edits.push((osc_id(osc, 6), (val + v0 - v).clamp(0.0, 1.0))),
             Drag::Marker(id) => {
                 let k = id - smp_id(osc, 0);
                 let value = match k {
@@ -913,6 +989,254 @@ mod tests {
         let (g, edits) = drag(&mut d, &mut e, (100.0, 80.0), (100.0, 28.0));
         assert_eq!(g, Gesture::Edit);
         assert!((edits[0].1 - 0.7).abs() < 1e-5, "{edits:?}");
+    }
+
+    fn wt_items(d: &OscDisplay, e: &BassSynthEngine, w: f32, h: f32) -> Vec<[f32; ITEM_FLOATS]> {
+        let mut buf = vec![0.0; 32768 * ITEM_FLOATS];
+        let n = d.wt_view(e, 0, w, h, &mut buf);
+        buf.chunks(ITEM_FLOATS).take(n).map(|c| c.try_into().unwrap()).collect()
+    }
+
+    fn tap(d: &mut OscDisplay, e: &BassSynthEngine, from: (f32, f32), to: (f32, f32)) -> (Gesture, Vec<(u32, f32)>) {
+        let mut edits = Vec::new();
+        d.pointer(e, 0, Pointer::Down, from, (W, H), &mut edits);
+        d.pointer(e, 0, Pointer::Move, to, (W, H), &mut edits);
+        (d.pointer(e, 0, Pointer::Up, to, (W, H), &mut edits), edits)
+    }
+
+    /// Lowest and highest y of `items`.
+    fn y_range(items: &[[f32; ITEM_FLOATS]]) -> (f32, f32) {
+        items.iter().fold((f32::MAX, f32::MIN), |(lo, hi), i| {
+            (lo.min(i[2]).min(i[4]), hi.max(i[2]).max(i[4]))
+        })
+    }
+
+    fn morphed_engine(real: usize) -> BassSynthEngine {
+        use crate::wavetable::{SizedTable, NUM_WT_BANKS, SIZED_OK, WT_MORPH_SPECTRAL};
+        const CYCLE: usize = 2048;
+        let pcm: Vec<f32> = (0..real * CYCLE)
+            .map(|i| {
+                let k = (i / CYCLE + 1) as f32;
+                (core::f32::consts::TAU * k * (i % CYCLE) as f32 / CYCLE as f32).sin()
+            })
+            .collect();
+        let mut e = engine(0.0);
+        let t = SizedTable::build(&pcm, real, CYCLE, WT_MORPH_SPECTRAL).unwrap();
+        assert_eq!(e.wt_lib.set_user_sized(1, &t), SIZED_OK);
+        e.set_param(osc_id(0, 2), (NUM_WT_BANKS + 1) as f32);
+        e
+    }
+
+    #[test]
+    fn osc_a_opens_on_the_frames_and_the_others_on_the_cycle() {
+        assert_eq!(OscDisplay::for_osc(0).wt, WtView::Frames);
+        assert_eq!(OscDisplay::for_osc(1).wt, WtView::Wave);
+        assert_eq!(OscDisplay::for_osc(2).wt, WtView::Wave);
+        assert_eq!(WT_VIEWS.len(), WtView::Spectrum as usize + 1);
+    }
+
+    #[test]
+    fn a_tap_turns_the_wavetable_view_and_a_drag_scrubs_without_turning_it() {
+        let mut e = engine(0.0);
+        e.set_param(osc_id(0, 6), 0.2);
+        let mut d = OscDisplay::default();
+        assert_eq!(tap(&mut d, &e, (100.0, 50.0), (100.0, 50.0)), (Gesture::View, vec![]));
+        assert_eq!(d.wt, WtView::Frames);
+        // A press that wanders less than the slop is still a tap and leaves WT POS alone
+        assert_eq!(tap(&mut d, &e, (100.0, 50.0), (103.0, 46.0)), (Gesture::View, vec![]));
+        assert_eq!(d.wt, WtView::Spectrum);
+        tap(&mut d, &e, (100.0, 50.0), (100.0, 50.0));
+        assert_eq!(d.wt, WtView::Wave);
+        let (g, edits) = tap(&mut d, &e, (100.0, 80.0), (100.0, 28.0));
+        assert_eq!(g, Gesture::None);
+        assert_eq!(d.wt, WtView::Wave);
+        assert!((edits[0].1 - 0.7).abs() < 1e-5, "{edits:?}");
+        // The sample displays have no view to turn
+        let mut s = OscDisplay::default();
+        let mut e = engine(1.0);
+        drag(&mut s, &mut e, (60.0, 50.0), (60.0, 50.0));
+        assert_eq!(s.wt, WtView::Wave);
+    }
+
+    #[test]
+    fn wavetable_display_is_drawn_only_in_wavetable_mode() {
+        let e = engine(0.0);
+        for view in [WtView::Wave, WtView::Frames] {
+            let d = OscDisplay {
+                wt: view,
+                ..OscDisplay::default()
+            };
+            assert!(!wt_items(&d, &e, W, H).is_empty());
+            assert!(wt_items(&d, &engine(1.0), W, H).is_empty());
+            assert!(wt_items(&d, &e, 0.0, H).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_2d_view_draws_the_played_cycle_across_the_canvas_and_the_note_start() {
+        let mut e = engine(0.0);
+        e.set_param(osc_id(0, 6), 0.5);
+        let d = OscDisplay::default();
+        for (w, h) in [(W, H), (520.0, 150.0)] {
+            let it = wt_items(&d, &e, w, h);
+            let wave = of(&it, Style::WtWave);
+            assert_eq!(wave.len(), ((w - 12.0) / 2.0) as usize, "one segment per point, closed");
+            assert_eq!(wave[0][1], 6.0);
+            assert!((wave.last().unwrap()[3] - (w - 6.0)).abs() < 1e-3);
+            assert_eq!(wave[0][2], wave.last().unwrap()[4], "the cycle closes on its start");
+            let (lo, hi) = y_range(&wave);
+            assert!(lo >= 0.0 && hi <= h && hi - lo > 0.3 * h, "{lo}..{hi} of {h}");
+            let mut cyc = vec![0.0; wave.len()];
+            e.osc_cycle_preview(0, &mut cyc);
+            let amp = 0.42 * (h - 12.0);
+            for (seg, s) in wave.iter().zip(&cyc) {
+                assert!((seg[2] - (0.5 * h - s * amp)).abs() < 1e-3);
+            }
+            assert_eq!(of(&it, Style::WtPhase).len(), 1);
+            assert_eq!(of(&it, Style::WtGrid).len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_3d_view_stacks_every_frame_with_depth_that_follows_the_canvas() {
+        let mut e = engine(0.0);
+        e.set_param(osc_id(0, 6), 0.4);
+        let d = OscDisplay::for_osc(0);
+        let mut spans = Vec::new();
+        for (w, h) in [(W, H), (W, 2.0 * H), (480.0, 2.0 * H)] {
+            let it = wt_items(&d, &e, w, h);
+            let frames = of(&it, Style::WtFrame);
+            let cur = of(&it, Style::WtCurrent);
+            assert!(
+                of(&it, Style::WtMorph).is_empty(),
+                "a factory table is all its own frames"
+            );
+            let segs = cur.len() - 1;
+            assert_eq!(frames.len(), 15 * segs, "15 frames besides the current one");
+            assert!(it.iter().all(|i| i[1] >= 0.0 && i[1] <= w && i[2] >= 0.0 && i[2] <= h));
+            // Back to front, the current frame and its mark last
+            let first_cur = it.iter().position(|i| i[5] == Style::WtCurrent as u8 as f32).unwrap();
+            assert!(it[first_cur..].iter().all(|i| i[5] == Style::WtCurrent as u8 as f32));
+            let first = |k: usize| frames[k * segs][2];
+            assert!(first(0) < first(14), "the back frame is drawn first and sits higher");
+            let lv: Vec<f32> = (0..15).map(|k| frames[k * segs][6]).collect();
+            assert!(lv.windows(2).all(|p| p[0] < p[1]), "nearer frames are brighter: {lv:?}");
+            let (lo, hi) = y_range(&of(&it, Style::WtGrid));
+            spans.push((hi - lo, it.iter().map(|i| i[1]).fold(0.0_f32, f32::max)));
+        }
+        assert!(
+            (spans[1].0 / spans[0].0 - (2.0 * H - 12.0) / (H - 12.0)).abs() < 1e-3,
+            "{spans:?}"
+        );
+        assert!(
+            spans[2].1 > 1.9 * spans[1].1,
+            "the stack fills a wider canvas: {spans:?}"
+        );
+        // WT POS 0.4 of 16 frames is frame 6, at 6/15 of the way back
+        let it = wt_items(&d, &e, W, H);
+        let dot = of(&it, Style::WtCurrent)
+            .into_iter()
+            .find(|i| i[0] == Shape::Dot as u8 as f32)
+            .unwrap();
+        let (iw, ih) = (W - 12.0, H - 12.0);
+        let (dx, amp) = (0.26 * iw, 0.17 * ih);
+        let (x, y) = (6.0 + 0.4 * dx, 6.0 + ih - 0.4 * (ih - 2.0 * amp));
+        assert!(
+            (dot[1] - x).abs() < 1e-3 && (dot[2] - y).abs() < 1e-3,
+            "{dot:?} vs {x}, {y}"
+        );
+    }
+
+    #[test]
+    fn a_morphed_table_shows_its_own_frames_apart_from_the_morph_frames() {
+        let e = morphed_engine(4);
+        let (cur, list) = wt_draw_frames(256, 4, 0.5);
+        assert_eq!(cur, 128);
+        let own: Vec<usize> = list.iter().filter(|f| f.1).map(|f| f.0).collect();
+        assert_eq!(own, [0, 85, 170, 255]);
+        assert!(list.len() >= 32 && list.windows(2).all(|p| p[0].0 < p[1].0));
+        assert!(list.iter().any(|f| f.0 == cur && !f.1));
+        let it = wt_items(&OscDisplay::for_osc(0), &e, W, H);
+        let segs = of(&it, Style::WtCurrent).len() - 1;
+        assert_eq!(of(&it, Style::WtFrame).len(), 4 * segs);
+        assert_eq!(of(&it, Style::WtMorph).len(), (list.len() - 5) * segs);
+        // A table without morph frames is all its own, a long one spread as the plain view picks it
+        let (_, plain) = wt_draw_frames(100, 100, 0.0);
+        assert_eq!(plain.len(), 32);
+        assert!(plain.iter().all(|f| f.1));
+        assert_eq!(wt_draw_frames(16, 16, 1.0).1.len(), 16);
+    }
+
+    /// A table of three frames, frame k a sine on harmonic k + 1, as bank 9 of OSC A.
+    fn harmonic_engine() -> BassSynthEngine {
+        use crate::wavetable::{SizedTable, NUM_WT_BANKS, SIZED_OK, WT_MORPH_NONE};
+        const CYCLE: usize = 2048;
+        let pcm: Vec<f32> = (0..3 * CYCLE)
+            .map(|i| {
+                let k = (i / CYCLE + 1) as f32;
+                (core::f32::consts::TAU * k * (i % CYCLE) as f32 / CYCLE as f32).sin()
+            })
+            .collect();
+        let mut e = engine(0.0);
+        let t = SizedTable::build(&pcm, 3, CYCLE, WT_MORPH_NONE).unwrap();
+        assert_eq!(e.wt_lib.set_user_sized(1, &t), SIZED_OK);
+        e.set_param(osc_id(0, 2), (NUM_WT_BANKS + 1) as f32);
+        e
+    }
+
+    #[test]
+    fn frame_spectrum_reads_each_frames_harmonics() {
+        let e = harmonic_engine();
+        let bank = e.osc_params[0].bank;
+        for f in 0..3 {
+            let mut a = vec![0.0; SPEC_HARMONICS];
+            frame_spectrum(&e, bank, f, &mut a);
+            let top = a.iter().copied().fold(0.0_f32, f32::max);
+            assert!(top > 0.5, "frame {f}: {top}");
+            assert_eq!(a.iter().position(|&v| v == top), Some(f), "frame {f}: {:?}", &a[..4]);
+            assert!(
+                a.iter().enumerate().all(|(h, &v)| h == f || v < 1e-2 * top),
+                "frame {f}: {a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_spectrum_view_stacks_each_frames_harmonic_levels_and_the_current_frames_stems() {
+        let mut e = harmonic_engine();
+        e.set_param(osc_id(0, 6), 0.5);
+        let d = OscDisplay {
+            wt: WtView::Spectrum,
+            ..OscDisplay::default()
+        };
+        let (w, h) = (320.0, 140.0);
+        let it = wt_items(&d, &e, w, h);
+        assert!(it.iter().all(|i| i[1] >= 0.0 && i[1] <= w && i[2] >= 0.0 && i[2] <= h));
+        assert_eq!(
+            of(&it, Style::WtFrame).len(),
+            2 * (SPEC_HARMONICS - 1),
+            "the two other frames"
+        );
+        let cur = of(&it, Style::WtCurrent);
+        let lines: Vec<_> = cur.iter().filter(|i| i[0] == Shape::Line as u8 as f32).collect();
+        let stems: Vec<_> = lines.iter().filter(|i| i[1] == i[3]).collect();
+        // Frame 1 (WT POS 0.5) is harmonic 2 alone: one stem, at harmonic 2 on the log axis, full height
+        assert_eq!(stems.len(), 1, "{stems:?}");
+        let (iw, ih) = (w - 12.0, h - 12.0);
+        let (dx, amp) = (0.26 * iw, 0.17 * ih);
+        let t = 0.5;
+        let x = 6.0 + t * dx + spectrum_u(2) * (iw - dx);
+        assert!((stems[0][1] - x).abs() < 1e-3, "{} vs {x}", stems[0][1]);
+        let floor = 6.0 + ih - amp + amp - t * (ih - 2.0 * amp);
+        assert!((stems[0][2] - floor).abs() < 1e-3 && (stems[0][4] - (floor - 2.0 * amp)).abs() < 0.05);
+        // The other frames peak at their own harmonic: frame 0 (front) at harmonic 1, frame 2 at harmonic 3
+        let frames = of(&it, Style::WtFrame);
+        let peak_x =
+            |segs: &[[f32; ITEM_FLOATS]]| segs.iter().min_by(|a, b| a[2].total_cmp(&b[2])).map(|s| s[1]).unwrap();
+        let (back, front) = frames.split_at(SPEC_HARMONICS - 1);
+        assert!((peak_x(front) - 6.0).abs() < 1e-3);
+        assert!((peak_x(back) - (6.0 + dx + spectrum_u(3) * (iw - dx))).abs() < 1e-3);
+        assert!(spectrum_u(1) == 0.0 && (spectrum_u(SPEC_HARMONICS) - 1.0).abs() < 1e-6);
     }
 
     fn env_engine() -> BassSynthEngine {

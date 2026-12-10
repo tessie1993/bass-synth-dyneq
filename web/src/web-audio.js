@@ -48,6 +48,7 @@ export const WT_BANK_NAMES = rustLabels('WT_BANK');
 export const SAMPLE_BANK_NAMES = rustLabels('SAMPLE_BANK');
 export const SAMPLE_LOOP_NAMES = rustLabels('SAMPLE_LOOP');
 export const OSC_MODE_NAMES = rustLabels('OSC_MODE');
+export const WT_VIEW_NAMES = rustLabels('WT_VIEW');
 export const WARP_MODE_NAMES = rustLabels('WARP_MODE');
 export const OSC_ROUTE_NAMES = rustLabels('OSC_ROUTE');
 export const MIX_CHANNEL_NAMES = rustLabels('MIX_CHANNEL');
@@ -217,6 +218,32 @@ export function harmonicFill(shape, seed) {
   const p = _aeEx.harmonic_fill_ptr(shape, seed);
   return _aeMem(_aeEx, Float32Array, p, _aeEx.harmonic_fill_bins()).slice();
 }
+
+// The harmonic editor of the user wavetable (crates/wasm/src/harm_edit.rs), held by the page's wasm instance:
+// floats go in through harm_in_ptr and come out through harm_out_ptr.
+export const HARM_OP_NAMES = rustLabels('HARM_OP');
+export const HARM_FRAME_KINDS = rustLabels('HARM_FRAME');
+const _aeHarmPut = (values) => {
+  const data = Float32Array.from(values, (v) => Number(v));
+  _aeMem(_aeEx, Float32Array, _aeEx.harm_in_ptr(), data.length).set(data);
+  return data.length;
+};
+const _aeHarmOut = (len) => _aeMem(_aeEx, Float32Array, _aeEx.harm_out_ptr(), len).slice();
+export const rustHarm = {
+  reset: (seed) => _aeEx.harm_reset(seed >>> 0),
+  load: (saved) => _aeEx.harm_load(_aeHarmPut(saved)) === 1,
+  loadPair: (a, b) => _aeEx.harm_load_pair(_aeHarmPut([...a, ...b]) >>> 1) === 1,
+  import: (data) => _aeEx.harm_import(_aeHarmPut(data)) === 1,
+  pointer: (phase, x, y, w, h) => _aeEx.harm_pointer(phase, x, y, w, h),
+  run: (op) => _aeEx.harm_run(op),
+  step: (dir) => _aeEx.harm_step(dir),
+  frame: () => _aeEx.harm_frame(),
+  // HARM_FRAME code of frame f: 1 a key frame, 0 made from its neighbours
+  kind: (f) => _aeEx.harm_is_key(f),
+  view: (w, h) => _aeHarmOut(_aeEx.harm_view(w, h) * _aeStride('DISPLAY_ITEM')),
+  table: () => _aeHarmOut(_aeEx.harm_table()),
+  save: () => Array.from(_aeHarmOut(_aeEx.harm_save())),
+};
 
 // Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
 export const rustKnob = (op, ...args) => _aeEx[`knob_${op}`](...args);
@@ -1650,6 +1677,20 @@ export class WebAudioHost {
     return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
   }
 
+  // { items: DISPLAY_ITEM records, view: WT_VIEW } of the Wavetable display of `osc` for a w x h px canvas.
+  oscWtView(osc, w, h) {
+    const calls = [
+      _aeCall('engine_osc_wt_view', [osc >>> 0, w, h], { out: 'ext', mul: _aeStride('DISPLAY_ITEM') }),
+      _aeCall('engine_osc_wt_mode', [osc >>> 0]),
+    ];
+    return this._call(calls, { ask: true, quiet: true }).then((r) => ({ items: r[0].data, view: r[1] }));
+  }
+
+  // Turns the Wavetable display of `osc` to its next view.
+  oscWtViewNext(osc) {
+    return this._call([_aeCall('engine_osc_wt_mode_next', [osc >>> 0])], { ask: true, quiet: true });
+  }
+
   // A pointer event on the display of `osc` (env: its envelope graph), in px of a w x h display: the Rust engine
   // decides the gesture; an edit takes one undo step and the params it returns are set.
   async oscPointer(osc, env, phase, x, y, w, h) {
@@ -2137,6 +2178,24 @@ export class WebAudioHost {
     }
     const r = await this._call([_aeCall('engine_wavetable_additive', [H], { put, out: 'ext' })], { ask: true, quiet: true });
     this.setUserWavetable(r[0].data);
+  }
+
+  // The user wavetable the harmonic editor built (16 frames x 1024 samples), kept with the editor's saved state.
+  setUserWavetableDoc(pcm, doc) {
+    const kept = { a: [], b: [], doc };
+    if (this._deviceStore) this._deviceStore.harmonics.write(kept);
+    else {
+      try {
+        localStorage.setItem(_AE_USER_WT_KEY, JSON.stringify(kept));
+      } catch (_) {}
+    }
+    this.setUserWavetable(pcm);
+  }
+
+  // What rustHarm.import takes from wavetable bank `bank` as it plays (levels and phases of 16 frames).
+  async getWavetableHarmImport(bank) {
+    const r = await this._call([_aeCall('engine_wt_harm_import', [bank >>> 0], { out: 'ext' })], { ask: true, quiet: true });
+    return r[0].data;
   }
 
   // Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank`, `n` of them; null without the Rust call.
