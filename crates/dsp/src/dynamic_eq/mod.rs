@@ -492,10 +492,15 @@ impl DynamicEq {
     /// and a target, SEPARATE also a band sidechain key to hear the competing source, REMOVE RESONANCES
     /// is always ready.
     pub fn auto_eq_ready(&self, action: u8) -> bool {
+        self.auto_eq_ready_keyed(action, self.separate_key())
+    }
+
+    /// `auto_eq_ready` with `key` as the competing source SEPARATE would use (0 none).
+    pub fn auto_eq_ready_keyed(&self, action: u8, key: u8) -> bool {
         let a = &self.analyzer;
         match action {
             AUTO_EQUALIZE => a.source_has_data && a.target_has_data,
-            AUTO_SEPARATE => a.source_has_data && a.target_has_data && self.separate_key() != 0,
+            AUTO_SEPARATE => a.source_has_data && a.target_has_data && key != 0,
             AUTO_REMOVE_RESONANCES => true,
             _ => false,
         }

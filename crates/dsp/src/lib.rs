@@ -5139,6 +5139,12 @@ impl BassSynthEngine {
         self.eq.refresh_eq_curves();
     }
 
+    /// The band sidechain key SEPARATE uses: the first set in the parameters, as `eq_action` reads them.
+    fn eq_separate_key(&self) -> u8 {
+        let base = &self.fx.sc.base[sidechain::SC_EQ_SRC..sidechain::SC_EQ_SRC + NUM_EQ_BANDS];
+        base.iter().map(|&k| k as u8).find(|&k| k != 0).unwrap_or(0)
+    }
+
     pub fn write_telemetry(&self, dst: &mut [f32]) {
         use telemetry as t;
         if dst.len() < TELEMETRY_LEN {
@@ -5188,7 +5194,10 @@ impl BassSynthEngine {
         dst[t::TARGET_HAS_DATA] = flag(self.eq.analyzer.target_has_data);
         dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
         dst[t::EQUALIZE_READY] = flag(self.eq.auto_eq_ready(dynamic_eq::AUTO_EQUALIZE));
-        dst[t::SEPARATE_READY] = flag(self.eq.auto_eq_ready(dynamic_eq::AUTO_SEPARATE));
+        dst[t::SEPARATE_READY] = flag(
+            self.eq
+                .auto_eq_ready_keyed(dynamic_eq::AUTO_SEPARATE, self.eq_separate_key()),
+        );
         dst[t::CLIP_REC] = self.clip_rec.phase as f32;
         if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
             for (o, st) in v.oscs.iter().enumerate() {
