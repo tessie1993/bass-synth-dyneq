@@ -1252,23 +1252,24 @@ export class WebAudioHost {
     return this._rec ? this._rec.frames / this._ctx.sampleRate : 0;
   }
 
+  _takeOf(rec) {
+    const join = (chunks) => {
+      const out = new Float32Array(rec.frames);
+      let o = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], o);
+        o += chunks[i].length;
+      }
+      return out;
+    };
+    return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate, dropped: rec.dropped };
+  }
+
   // Resolves with the take { l, r, sampleRate, dropped } once the last chunk has arrived (null when not recording).
   stopRecording() {
     const rec = this._rec;
     if (!rec) return Promise.resolve(null);
     this._rec = null;
-    const finish = () => {
-      const join = (chunks) => {
-        const out = new Float32Array(rec.frames);
-        let o = 0;
-        for (let i = 0; i < chunks.length; i++) {
-          out.set(chunks[i], o);
-          o += chunks[i].length;
-        }
-        return out;
-      };
-      return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate, dropped: rec.dropped };
-    };
     this._recEnding = rec;
     return new Promise((resolve) => {
       const timer = setTimeout(() => rec.done(), 2000);
@@ -1276,9 +1277,29 @@ export class WebAudioHost {
         clearTimeout(timer);
         rec.done = null;
         if (this._recEnding === rec) this._recEnding = null;
-        resolve(finish());
+        resolve(this._takeOf(rec));
       };
       this._call([_aeCall('capture_stop')], { quiet: true });
+    });
+  }
+
+  // Bounce: the Rust engine plays the pattern from its start for `bars` bars, stops it, and ends the take
+  // `tailBars` bars later by itself. Resolves with the take as stopRecording does (null while recording).
+  async bounce(bars, tailBars) {
+    if (this._rec) return null;
+    await this.ensureRunning();
+    const rec = { l: [], r: [], frames: 0, dropped: 0, done: null };
+    this._rec = rec;
+    return new Promise((resolve, reject) => {
+      rec.done = () => {
+        rec.done = null;
+        if (this._rec === rec) this._rec = null;
+        resolve(this._takeOf(rec));
+      };
+      this._call([_aeCall('capture_bounce', [bars, tailBars])], { ask: true, quiet: true }).catch((err) => {
+        if (this._rec === rec) this._rec = null;
+        reject(err);
+      });
     });
   }
 

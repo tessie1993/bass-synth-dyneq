@@ -2040,6 +2040,35 @@ impl BassSynthEngine {
         }
     }
 
+    /// Starts a bounce into `cap`: the pattern plays from its start for `bars` bars, then stops, and
+    /// `tail_bars` bars of its release follow. Returns the take's length in frames.
+    pub fn start_bounce(&mut self, cap: &mut capture::Capture, bars: f64, tail_bars: f64) -> u64 {
+        let bar = (240.0 / self.bpm.max(1.0) as f64 * self.sample_rate as f64).round();
+        let limit = resample::MAX_SAMPLE_FRAMES as f64;
+        let main = (bar * bars.max(0.0)).min(limit) as u64;
+        let tail = (bar * tail_bars.max(0.0)).min(limit - main as f64) as u64;
+        self.set_pattern_playing(false);
+        self.set_param(8, 1.0);
+        cap.start_bounce(main, tail);
+        main + tail
+    }
+
+    /// The audio callback's block: renders it into `cap` too, and stops the pattern on a bounce's frame.
+    pub fn process_captured(&mut self, cap: &mut capture::Capture, out_l: &mut [f32], out_r: &mut [f32]) {
+        let n = out_l.len().min(out_r.len());
+        match cap.pattern_stop_in(n) {
+            Some(k) => {
+                if k > 0 {
+                    self.process_block(&mut out_l[..k], &mut out_r[..k]);
+                }
+                self.set_param(8, 0.0);
+                self.process_block(&mut out_l[k..n], &mut out_r[k..n]);
+            }
+            None => self.process_block(&mut out_l[..n], &mut out_r[..n]),
+        }
+        cap.push(&out_l[..n], &out_r[..n]);
+    }
+
     /// Process a stereo block of `out_l.len()` samples.
     pub fn process_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let slot = self.arp_rack_playing();

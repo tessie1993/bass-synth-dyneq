@@ -10,6 +10,20 @@ pub unsafe extern "C" fn capture_start(ptr: *mut WasmHost) {
     (*ptr).capture.start();
 }
 
+/// Starts a bounce take: the pattern plays from its start for `bars` bars, then stops, and the take
+/// ends by itself `tail_bars` bars later. Returns its length in frames.
+#[no_mangle]
+pub unsafe extern "C" fn capture_bounce(ptr: *mut WasmHost, bars: f64, tail_bars: f64) -> f64 {
+    let host = &mut *ptr;
+    host.engine.start_bounce(&mut host.capture, bars, tail_bars) as f64
+}
+
+/// 1 while a take is running: a bounce take ends by itself.
+#[no_mangle]
+pub unsafe extern "C" fn capture_active(ptr: *const WasmHost) -> u32 {
+    (*ptr).capture.is_active() as u32
+}
+
 /// Ends the take; one more `capture_take` hands out what is left.
 #[no_mangle]
 pub unsafe extern "C" fn capture_stop(ptr: *mut WasmHost) {
