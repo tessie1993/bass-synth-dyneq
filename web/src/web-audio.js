@@ -337,7 +337,7 @@ export class WebAudioHost {
     this._sampleRate = 44100;
     this._presetIndex = 0;
     this._userPresetName = null;
-    // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot Init
+    // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot preset (factory 0)
     this._presetKind = null;
     this._wasmByteLength = 0;
     this._wasmBytes = null;
@@ -1342,7 +1342,7 @@ export class WebAudioHost {
 
   // The loaded sound: { kind (PB_KIND), index (factory), name (user) }.
   presetRef() {
-    return { kind: this._presetKind ?? PB_KIND.INIT, index: this._presetIndex, name: this._userPresetName || '' };
+    return { kind: this._presetKind ?? PB_KIND.FACTORY, index: this._presetIndex, name: this._userPresetName || '' };
   }
 
   // File formats (crates/formats): one job per wasm instance, bytes in, results read back.

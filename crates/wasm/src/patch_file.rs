@@ -139,7 +139,8 @@ mod tests {
 
             put(h, "My Patch");
             hr(h).ext_pcm[0] = 182.0;
-            let n = patch_file_write(h, 8, 2, 1);
+            let outside = bass_synth_dsp::presets::NUM_PRESETS as u32 + 2;
+            let n = patch_file_write(h, 8, outside, 1);
             let text = String::from_utf8(hr(h).patch_file.clone()).unwrap();
             assert_eq!(text.len(), n);
             assert_eq!(patch_file_ptr(h), hr(h).patch_file.as_ptr());
@@ -148,8 +149,16 @@ mod tests {
             assert_eq!(
                 &hr(h).ext_pcm[..4],
                 &[-1.0, 1.0, 1.0, 182.0],
-                "index 2 is outside the bank"
+                "an index past the bank is no factory preset"
             );
+            put(h, "Banked");
+            let len = patch_file_write(h, 6, 2, 0);
+            assert_eq!(hr(h).patch_file.len(), len);
+            assert_eq!(patch_file_inspect(h), 2);
+            assert_eq!(hr(h).ext_pcm[0], 2.0, "index 2 is a factory preset");
+            put(h, "My Patch");
+            hr(h).ext_pcm[0] = 182.0;
+            patch_file_write(h, 8, outside, 1);
             assert_eq!(patch_file_load(h), 1);
             assert_eq!(engine_get_param(h, 0), 0.25);
 
