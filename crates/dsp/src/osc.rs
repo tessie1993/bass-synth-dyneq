@@ -1792,6 +1792,11 @@ impl OscState {
                 if v == 0 {
                     self.playhead = pos.map_or(-1.0, |p| p as f32);
                 }
+                // before the loop the warp spans the opening, not the loop
+                let (lo, hi) = match pos {
+                    Some(p) if p < lo => (sample_region(params).0.min(lo), lo),
+                    _ => (lo, hi),
+                };
                 (pos, lo, hi)
             };
             let ratio = vrate * len;
@@ -3388,6 +3393,30 @@ mod sample_region_tests {
                 .0
             })
             .collect()
+    }
+
+    #[test]
+    fn a_position_warp_plays_the_opening_before_the_loop() {
+        for mode in [
+            WarpMode::BendPlus,
+            WarpMode::Flip,
+            WarpMode::Mirror,
+            WarpMode::AsymMinus,
+        ] {
+            let p = OscParams {
+                smp_loop_start: 0.5,
+                smp_loop_end: 1.0,
+                warp1_mode: mode,
+                warp1_amt: 0.7,
+                ..params(SampleLoop::Forward)
+            };
+            let out = render(&p, 36.0, 2000);
+            let top = out[100..].iter().cloned().fold(f32::MIN, f32::max);
+            assert!(
+                top < 0.505,
+                "{mode:?}: the opening read up to {top}, the loop starts at 0.5"
+            );
+        }
     }
 
     #[test]
