@@ -236,6 +236,13 @@ impl BassSynthEngine {
         }
     }
 
+    /// Curve editor target of oscillator `o`'s remap curve while its warp `slot` (0 or 1) is on Remap 1, 2 or 4.
+    pub fn remap_target(&self, o: usize, slot: usize) -> Option<usize> {
+        let p = self.osc_params.get(o).filter(|_| o < REMAP_CURVES)?;
+        let mode = [p.warp1_mode, p.warp2_mode].get(slot).copied()?;
+        mode.draws_remap().then_some(TARGET_REMAP_BASE + o)
+    }
+
     pub fn set_velo_legato(&mut self, on: bool) {
         self.key_curves.velo_legato = on;
     }
@@ -400,6 +407,36 @@ mod tests {
         let mut g = KeyCurves::default();
         g.read_blob(5, &buf[..n]);
         assert_eq!(g.remap[2], e.key_curves.remap[2]);
+    }
+
+    #[test]
+    fn a_remap_warp_slot_names_its_oscillators_curve_editor() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        for o in 0..3 {
+            assert_eq!((e.remap_target(o, 0), e.remap_target(o, 1)), (None, None));
+        }
+        e.set_param(135, 35.0);
+        assert_eq!(e.remap_target(1, 1), Some(TARGET_REMAP_BASE + 1));
+        assert_eq!(e.remap_target(1, 0), None);
+        e.set_param(153, 36.0);
+        assert_eq!(e.remap_target(2, 0), Some(TARGET_REMAP_BASE + 2));
+        e.set_param(113, 34.0);
+        assert_eq!(e.remap_target(0, 0), Some(TARGET_REMAP_BASE));
+        e.set_param(153, 33.0);
+        assert_eq!(e.remap_target(2, 0), None, "Remap 3 has no drawn curve");
+        assert_eq!(e.remap_target(3, 0), None);
+        assert_eq!(e.remap_target(1, 2), None);
+        let t = e.remap_target(1, 1).unwrap();
+        let mut out = vec![0.0_f32; 4096];
+        assert!(e.curve_view(t, 160.0, 120.0, &mut out) > 0);
+        let (px, py) = Frame::new(160.0, 120.0).px(0.8, 0.3);
+        assert_eq!(e.curve_gesture(t, GESTURE_DOUBLE, px, py, 160.0, 120.0, 0), 1);
+        assert_ne!(e.key_curves.remap[1], default_remap_curve());
+        assert_eq!(e.key_curves.remap[0], default_remap_curve());
+        assert_eq!(
+            e.osc_params[1].remap.src, e.key_curves.remap[1],
+            "the drawn curve plays"
+        );
     }
 
     #[test]

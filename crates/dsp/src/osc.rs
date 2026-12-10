@@ -201,6 +201,11 @@ impl WarpMode {
         WARP_ALL.get(v as usize).copied().unwrap_or(Self::Off)
     }
 
+    /// Modes that read the oscillator's drawn remap curve.
+    pub fn draws_remap(self) -> bool {
+        matches!(self, Self::Remap1 | Self::Remap2 | Self::Remap4)
+    }
+
     /// Modes that reshape the source cycle (or source position), as opposed to amplitude-domain
     /// modes that the sample-based engines handle separately.
     pub fn needs_cycle(self) -> bool {

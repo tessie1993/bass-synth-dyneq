@@ -1975,6 +1975,12 @@ export class WebAudioHost {
     return this._num('engine_osc_warp_var_shown', [osc >>> 0], 0) === 1;
   }
 
+  // Curve editor target of oscillator `osc`'s remap curve while its warp `slot` (0, 1) is on Remap 1, 2 or 4;
+  // -1 otherwise.
+  oscRemapTarget(osc, slot) {
+    return this._num('engine_osc_remap_target', [osc >>> 0, slot >>> 0], -1);
+  }
+
   // SWAP WARPS: Rust returns the params the swap changes; they go out as one undo step.
   async oscWarpSwap(osc) {
     const r = await this._call([_aeCall('engine_osc_warp_swap', [osc >>> 0], { out: 'ext', mul: _aeStride('PARAM_VALUE') })], { ask: true, quiet: true });
