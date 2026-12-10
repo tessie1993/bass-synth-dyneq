@@ -79,8 +79,18 @@ export function mountClipUi(ctx) {
   gridSel.title = 'Grid size: notes snap to it';
   sqText('roll_snaps').split('\n').forEach((t) => gridSel.appendChild(seqEl('option', '', t)));
   gridSel.selectedIndex = sq('roll_snap', -1);
+  const gridStep = (text, title, dir) => {
+    const b = seqBtn('s2-toggle sq-grid-step', text, title);
+    b.addEventListener('click', () => {
+      gridSel.selectedIndex = sq('roll_snap_step', dir);
+      roll.draw();
+    });
+    return b;
+  };
   gridGrp.appendChild(seqEl('span', 's2-micro-lbl sq-tb-lbl', 'GRID'));
+  gridGrp.appendChild(gridStep('◀', 'Coarser grid', -1));
   gridGrp.appendChild(gridSel);
+  gridGrp.appendChild(gridStep('▶', 'Finer grid', 1));
   const histGrp = group('sq-tb-hist', 'History');
   const undoBtn = seqBtn('s2-toggle sq-undo', 'UNDO', 'Undo the last note edit');
   const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo the note edit');
@@ -90,21 +100,32 @@ export function mountClipUi(ctx) {
   countLbl.title = 'Notes in this clip';
   rollBar.appendChild(countLbl);
   const viewGrp = group('sq-tb-view', 'View');
-  const zoomBtn = (cls, text, title, fn) => {
-    const b = seqBtn('s2-step-btn sq-zoom ' + cls, text, title);
-    b.addEventListener('click', fn);
+  // [button, the Rust roll's zoom room bit it needs]
+  const zoomBtns = [];
+  const zoomBtn = (cls, text, title, fx, fy, bit) => {
+    const b = seqBtn('s2-toggle sq-zoom ' + cls, text, title);
+    b.addEventListener('click', () => roll.zoom(fx, fy));
     viewGrp.appendChild(b);
-    return b;
+    zoomBtns.push([b, bit]);
   };
-  zoomBtn('sq-zx-out', 'H−', 'Zoom out in time', () => roll.zoom(1 / 1.5, 1));
-  zoomBtn('sq-zx-in', 'H+', 'Zoom in in time', () => roll.zoom(1.5, 1));
-  zoomBtn('sq-zy-out', 'V−', 'Smaller rows', () => roll.zoom(1, 1 / 1.25));
-  zoomBtn('sq-zy-in', 'V+', 'Taller rows', () => roll.zoom(1, 1.25));
+  zoomBtn('sq-zx-out', 'TIME −', 'Zoom out in time: more of the clip', 1 / 1.5, 1, 1);
+  zoomBtn('sq-zx-in', 'TIME +', 'Zoom in in time', 1.5, 1, 2);
+  zoomBtn('sq-zy-out', 'ROWS −', 'Smaller rows: more notes in view', 1, 1 / 1.25, 4);
+  zoomBtn('sq-zy-in', 'ROWS +', 'Taller rows', 1, 1.25, 8);
   const fitBtn = seqBtn('s2-toggle sq-fit', 'FIT', 'Show the whole clip and its notes');
   viewGrp.appendChild(fitBtn);
   const foldBtn = seqBtn('s2-toggle is-green sq-fold', 'FOLD', 'Show only the notes in use');
   foldBtn.setAttribute('aria-pressed', 'false');
   viewGrp.appendChild(foldBtn);
+  const bigBtn = seqBtn('s2-toggle is-green sq-big', 'BIG', 'A taller roll');
+  bigBtn.setAttribute('aria-pressed', 'false');
+  bigBtn.addEventListener('click', () => {
+    const on = clipEl.dataset.roll !== 'big';
+    clipEl.dataset.roll = on ? 'big' : '';
+    bigBtn.classList.toggle('is-active', on);
+    bigBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  group('sq-tb-size', 'Roll size').appendChild(bigBtn);
   // openers of the inspector where it is a drawer over the roll
   const panelGrp = group('sq-tb-panels', 'Panels');
   const setBtn = seqBtn('s2-toggle is-green sq-tb-panel sq-open-settings', 'CLIP', 'Clip settings');
@@ -373,6 +394,8 @@ export function mountClipUi(ctx) {
       }
       undoBtn.disabled = !sqState(SEQ_CLIP, 6);
       redoBtn.disabled = !sqState(SEQ_CLIP, 7);
+      const room = sq('roll_zoom_room');
+      zoomBtns.forEach(([b, bit]) => (b.disabled = !(room & bit)));
       const gw = w - keysW;
       const gridH = h - rulerH - velH;
       const dpr = Math.min(3, window.devicePixelRatio || 1);

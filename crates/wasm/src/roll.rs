@@ -230,6 +230,18 @@ pub unsafe extern "C" fn roll_snap(h: *mut SeqHost, i: i32) -> u32 {
     r.snap() as u32
 }
 
+/// The next snap entry (`dir` > 0: finer) or the one before; returns the entry.
+#[no_mangle]
+pub unsafe extern "C" fn roll_snap_step(h: *mut SeqHost, dir: i32) -> u32 {
+    (*h).roll.roll.snap_step(dir) as u32
+}
+
+/// Which ways the view can still zoom: bits 1 out / 2 in in time, 4 out / 8 in in row height.
+#[no_mangle]
+pub unsafe extern "C" fn roll_zoom_room(h: *mut SeqHost) -> u32 {
+    (*h).roll.roll.zoom_room()
+}
+
 /// Snap entry names, one per line.
 #[no_mangle]
 pub unsafe extern "C" fn roll_snaps(h: *mut SeqHost) -> u32 {
