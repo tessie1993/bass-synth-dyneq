@@ -1,7 +1,7 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade, uiBox, uiText, uiHidden } from './ui-theme.js';
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import { MULTISAMPLE_MODE, createInstrumentView, instrumentLabel, openInstrumentMenu } from './ui-multisample.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
@@ -1320,7 +1320,7 @@ export function mountSynthUi(container, host) {
       });
     });
     const syncMorph = () => {
-      morphBtn.hidden = !content.morphable(o);
+      uiHidden(morphBtn, !content.morphable(o));
     };
 
     bankBar.appendChild(prevBtn);
@@ -1346,13 +1346,13 @@ export function mountSynthUi(container, host) {
     const syncSource = () => {
       if (Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE) {
         instrumentLabel(host, o).then((lab) => {
-          sourceBtn.textContent = lab.text;
+          uiText(sourceBtn, lab.text);
           sourceBtn.dataset.state = lab.state;
         });
         return;
       }
       const lab = content.label(o);
-      sourceBtn.textContent = lab.text;
+      uiText(sourceBtn, lab.text);
       sourceBtn.dataset.state = lab.state;
     };
     onAssetChange((kind) => {
@@ -1617,7 +1617,7 @@ export function mountSynthUi(container, host) {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
       // A hidden canvas keeps its backing and the size it was last shown at
-      const r = wtCanvas.getBoundingClientRect();
+      const r = uiBox(wtCanvas);
       if (r.width >= 2 && r.height >= 2) {
         cssSize = { w: r.width, h: r.height };
         const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1650,10 +1650,11 @@ export function mountSynthUi(container, host) {
       const wtPos = host.getParam(pWtPos);
       const enabled = host.getParam(pEn) >= 0.5;
       const view = host.getWavetableView(bank, wtPos);
-      wtBadge.textContent =
+      const badge =
         mode === 0
           ? `F ${view.current + 1}/${view.frames}`
           : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
+      if (wtBadge.textContent !== badge) wtBadge.textContent = badge;
 
       // An oscillator that is off still shows its table, dimmed under the label
       if (!enabled) {
@@ -1684,7 +1685,7 @@ export function mountSynthUi(container, host) {
         host.oscWtView(o, w, h).then(
           (v) => {
             wtItems = { items: v.items, w, h };
-            viewToggle.textContent = WT_VIEW_NAMES[v.view] || '';
+            uiText(viewToggle, WT_VIEW_NAMES[v.view] || '');
             drawOscDisplay();
           },
           () => {},
@@ -1827,7 +1828,7 @@ export function mountSynthUi(container, host) {
     const w2Box = warpSlot(pW2Mode, pW2Amt, 'WARP 2');
     const syncRemapPens = () => {
       remapPens.forEach((pen, slot) => {
-        pen.hidden = host.oscRemapTarget(o, slot) < 0;
+        uiHidden(pen, host.oscRemapTarget(o, slot) < 0);
       });
     };
     [pW1Mode, pW2Mode].forEach((id) => registerSync(id, syncRemapPens));
@@ -1848,7 +1849,7 @@ export function mountSynthUi(container, host) {
     mountParamKnob(varBox, PARAM_ID.OSC_SYNC_VAR_BASE + o, { label: 'VAR', size: 30, color: UI_THEME.sigHi });
     midBox.appendChild(varBox);
     const syncWarpVar = () => {
-      varBox.hidden = !host.oscWarpVarShown(o);
+      uiHidden(varBox, !host.oscWarpVarShown(o));
     };
     [pW1Mode, pW2Mode].forEach((id) => registerSync(id, syncWarpVar));
     oscDisplays.push(syncWarpVar);
@@ -2263,9 +2264,10 @@ export function mountSynthUi(container, host) {
     const level = telEnv(lastEnvTelemetry, activeEnvIdx);
     if (frame && level === envPainted) return;
     envPainted = NaN;
-    if (envCanvas.offsetParent === null) return;
-    const cw = envCanvas.clientWidth;
-    const ch = envCanvas.clientHeight;
+    const box = uiBox(envCanvas);
+    if (!box.width) return;
+    const cw = box.clientWidth;
+    const ch = box.clientHeight;
     if (cw && ch && (envCanvas.width !== cw || envCanvas.height !== ch)) {
       envCanvas.width = cw;
       envCanvas.height = ch;
@@ -3416,7 +3418,7 @@ export function mountSynthUi(container, host) {
 
   let scopeTick = -1;
   const drawScope = (telemetry) => {
-    if (scopeCanvas.offsetParent === null) return;
+    if (!uiBox(scopeCanvas).width) return;
     const tick = telemetry ? host.telemetryTicks() : -1;
     if (tick >= 0 && tick === scopeTick) return;
     scopeTick = tick;

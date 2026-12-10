@@ -1,7 +1,7 @@
 // reference-style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
 // widget helpers in `ctx` so every control shares the same undo / mod-ring / sync plumbing.
 
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade, uiBox } from './ui-theme.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -88,7 +88,7 @@ export function pgOncePerFrame(fn) {
 
 function pgDrawFilter(canvas, host, base, opts) {
   const o = opts || {};
-  const rect = canvas.getBoundingClientRect();
+  const rect = uiBox(canvas);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   // A hidden canvas has no layout size: keep its backing size instead of scaling it again.
   const w = rect.width ? Math.max(40, Math.round(rect.width * dpr)) : canvas.width;

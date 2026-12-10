@@ -23,6 +23,7 @@ import {
   modSourceIndex,
 } from './web-audio.js';
 import { MOD_KNOBS } from './ui-knob.js';
+import { uiBox } from './ui-theme.js';
 import { cardStore } from './ui-shell.js';
 
 const _MA_HOLD_MS = 350;
@@ -202,7 +203,7 @@ export function createModAssign(opts) {
     for (let i = 0; i < switches.length; i++) switches[i].apply();
   }
 
-  const hidden = (inst) => !!inst.el && inst.el.isConnected && inst.el.offsetParent === null;
+  const hidden = (inst) => !!inst.el && inst.el.isConnected && !uiBox(inst.el).width;
 
   function ringOf(st, live) {
     const cur = live ? live.cur : NaN;

@@ -1,4 +1,4 @@
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiBox } from './ui-theme.js';
 import {
   PARAM_ID,
   eqBandParam,
@@ -2840,7 +2840,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const drawCanvas = () => {
-    if (!canvas.isConnected || canvas.offsetParent === null) return;
+    if (!canvas.isConnected || !uiBox(canvas).width) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;

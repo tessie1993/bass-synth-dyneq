@@ -14,7 +14,7 @@ import {
   rustIds,
   freqToNorm,
 } from './web-audio.js';
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade, uiBox } from './ui-theme.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import {
   SC_F,
@@ -1205,7 +1205,7 @@ export function mountFxRack(parent, ctx) {
     // Live meters (compressor gain reduction, multiband activity) at ~20 fps while the page is visible
     renderFrame: (telemetry) => {
       frame++;
-      if (frame % 3 || card.offsetParent === null) return;
+      if (frame % 3 || !uiBox(card).width) return;
       for (let m = 0; m < FXUI_COUNT; m++) {
         if (boxes[m].hidden || !redraws[m]) continue;
         const cv = boxes[m].querySelector('.s2-fxr-disp');

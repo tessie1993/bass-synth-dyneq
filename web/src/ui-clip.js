@@ -12,6 +12,7 @@ import {
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
 import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName, rustIds } from './web-audio.js';
 import { setAssetHandler } from './asset-import.js';
+import { uiBox } from './ui-theme.js';
 import { attachResize } from './ui-resize.js';
 
 // Record ops and what the page does after one (crates/dsp/src/clip_rec.rs)
@@ -1320,7 +1321,7 @@ export function mountClipUi(ctx) {
     const pos = t[TELE.clipPos];
     if (t[TELE.clipSlots] !== slotMask) syncClipBank();
     recEffects(sq('seq_rec_op', REC_OP.SYNC, t[TELE.clipRec]));
-    if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
+    if (root.dataset.mode === 'clip' && uiBox(root).width) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
       // launched and waiting for its quantise point
       const queued = gp(SEQ_ID.CLIP_PLAY) >= 0.5 && !(pos >= 0);

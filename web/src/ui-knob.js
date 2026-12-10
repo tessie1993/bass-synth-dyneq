@@ -22,6 +22,7 @@ import {
   rustKnobKey,
   rustKnobView,
 } from './web-audio.js';
+import { uiAttr, uiText } from './ui-theme.js';
 
 // Controls that show modulation, by destination param id: { el, setModulation(ring, color), setModHandle? }
 export const MOD_KNOBS = new Map();
@@ -144,13 +145,12 @@ export function createKnob(container, opts) {
   // Draws the value the Rust engine reported
   const render = () => {
     const v = drawMod();
-    trackBg.setAttribute('d', v.bg);
-    trackVal.setAttribute('d', v.track);
-    ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => pointer.setAttribute(a, v.pointer[i]));
+    uiAttr(trackBg, 'd', v.bg);
+    uiAttr(trackVal, 'd', v.track);
+    ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => uiAttr(pointer, a, v.pointer[i]));
     const value = read();
-    const text = typeof options.format === 'function' ? options.format(value) : v.text;
-    if (valEl.textContent !== text) valEl.textContent = text;
-    dialWrap.setAttribute('aria-valuenow', String(value));
+    uiText(valEl, typeof options.format === 'function' ? options.format(value) : v.text);
+    uiAttr(dialWrap, 'aria-valuenow', value);
     return v;
   };
   const send = (gesture, e, x, y) => host.knobInput(target, gesture, flags(e), x, y, e.timeStamp);
