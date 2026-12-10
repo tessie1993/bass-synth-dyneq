@@ -1361,6 +1361,13 @@ impl WavetableLibrary {
         }
     }
 
+    /// Harmonic levels (`cycle_levels`) of frame `frame` of bank `bank` as it plays now.
+    pub fn frame_levels(&self, bank: usize, frame: usize, out: &mut [f32]) {
+        let mut cycle = vec![0.0_f32; 2 * WT_SIZE];
+        self.preview_frame(bank, frame, &mut cycle);
+        cycle_levels(&cycle, out);
+    }
+
     /// Frame `frame` of bank `bank` at `out.len()` evenly spaced phases, full bandwidth.
     pub fn preview_frame(&self, bank: usize, frame: usize, out: &mut [f32]) {
         let Some(p) = self.pool.as_deref() else {
@@ -1415,6 +1422,23 @@ pub fn table_from_recording(mono: &[f32]) -> Vec<f32> {
         }
     }
     out
+}
+
+/// Levels of harmonics 1..=`out.len()` of one cycle of any length, the loudest 1 (all 0 when silent).
+pub fn cycle_levels(cycle: &[f32], out: &mut [f32]) {
+    let n = cycle.len().max(1) as f64;
+    for (h, o) in out.iter_mut().enumerate() {
+        let w = std::f64::consts::TAU * (h + 1) as f64 / n;
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        for (i, &v) in cycle.iter().enumerate() {
+            re += v as f64 * (w * i as f64).cos();
+            im += v as f64 * (w * i as f64).sin();
+        }
+        *o = re.hypot(im) as f32;
+    }
+    let top = out.iter().fold(0.0_f32, |m, &v| m.max(v));
+    let g = if top > 1e-9 { 1.0 / top } else { 0.0 };
+    out.iter_mut().for_each(|v| *v *= g);
 }
 
 /// Additive user table: harmonic magnitudes `a` on frame 1 morphing to `b` on frame 16.
@@ -1776,6 +1800,32 @@ mod user_slot_tests {
         assert_eq!(lib.bank(NUM_WT_BANKS + 2).name, "Pack B");
         lib.set_user(&table);
         assert!(is_third_harmonic(probe(lib.bank(NUM_WT_BANKS))));
+    }
+
+    #[test]
+    fn frame_levels_read_back_the_harmonics_a_table_was_drawn_with() {
+        let saw: Vec<f32> = (1..=32).map(|k| 1.0 / k as f32).collect();
+        let square: Vec<f32> = (1..=32)
+            .map(|k| if k % 2 == 1 { 1.0 / k as f32 } else { 0.0 })
+            .collect();
+        let mut lib = WavetableLibrary::new();
+        lib.set_user(&table_additive(&saw, &square));
+        let mut got = [0.0_f32; 32];
+        for (frame, want) in [(0, &saw), (WT_FRAMES - 1, &square)] {
+            lib.frame_levels(NUM_WT_BANKS, frame, &mut got);
+            for k in 0..32 {
+                assert!(
+                    (got[k] - want[k]).abs() < 0.01,
+                    "frame {frame} harmonic {}: {} vs {}",
+                    k + 1,
+                    got[k],
+                    want[k]
+                );
+            }
+        }
+        let mut silent = [1.0_f32; 4];
+        cycle_levels(&[0.0; 64], &mut silent);
+        assert_eq!(silent, [0.0; 4]);
     }
 }
 

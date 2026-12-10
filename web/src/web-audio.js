@@ -2101,6 +2101,13 @@ export class WebAudioHost {
     this.setUserWavetable(r[0].data);
   }
 
+  // Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank`, `n` of them; null without the Rust call.
+  async getWavetableHarmonics(bank, frame, n) {
+    if (!this._ex || typeof this._ex.engine_wt_harmonics !== 'function') return null;
+    const r = await this._call([_aeCall('engine_wt_harmonics', [bank >>> 0, frame >>> 0, n >>> 0], { out: 'ext' })], { ask: true, quiet: true });
+    return r[0].data;
+  }
+
   getUserWavetableHarmonics() {
     let d = null;
     try {
