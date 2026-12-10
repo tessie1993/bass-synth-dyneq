@@ -341,7 +341,7 @@ pub unsafe extern "C" fn seq_bank_delete(h: *mut SeqHost, k: u32) -> u32 {
     (*h).banks.delete_user(kind(k)) as u32
 }
 
-/// 0 modified, 1 active slot, 2 EDIT ALL, 3 clipboard full, 4 clip KEY, 5 clip SCALE, 6 undo steps,
+/// 0 modified, 1 active slot, 2 EDIT ALL, 3 clipboard full, 4 KEY, 5 SCALE (the keyboard's, for the clip editor), 6 undo steps,
 /// 7 redo steps, 8 preview slot.
 #[no_mangle]
 pub unsafe extern "C" fn seq_state(h: *mut SeqHost, k: u32, field: u32) -> f64 {
@@ -576,12 +576,6 @@ pub unsafe extern "C" fn seq_clip_lib_load(h: *mut SeqHost, i: u32) -> u32 {
         None => factory_clips::CLIP_COUNT + (i - h.lib.len()),
     };
     let ok = h.banks.load_library_clip(idx);
-    if ok && i < h.lib.len() {
-        if let Some((key, scale)) = seqbank::factory_clip_key(idx) {
-            h.banks.clip_key = key;
-            h.banks.clip_scale = scale;
-        }
-    }
     h.res[0] = h.banks.active_clip().bpm as f64;
     ok as u32
 }
@@ -779,6 +773,14 @@ mod tests {
             let t = seq_clip_lib_entry(h, n);
             assert_eq!(&hr(h).bytes[..t as usize], b"User\nMine");
             assert_eq!(seq_clip_lib_load(h, n), 1);
+            seq_set_state(h, 1, 4, 2.0);
+            seq_set_state(h, 1, 5, 12.0);
+            assert_eq!(seq_clip_lib_load(h, 0), 1);
+            assert_eq!(
+                (seq_state(h, 1, 4), seq_state(h, 1, 5)),
+                (2.0, 12.0),
+                "one KEY / SCALE: a library clip keeps the keyboard's"
+            );
             seq_host_destroy(h);
         }
     }

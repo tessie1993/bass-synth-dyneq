@@ -78,6 +78,13 @@ pub unsafe extern "C" fn engine_arp_graph_gesture(
     (*ptr).engine.arp_graph_gesture(kind, px, py, w, h, flags)
 }
 
+/// A pointer event on the accent lane under the arp pattern graph, at `px` of a lane `w` pixels wide (kinds as
+/// `engine_curve_gesture`; a double click or tap toggles the accent): -1 nothing taken, 1 the pattern changed.
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_accent_gesture(ptr: *mut WasmHost, kind: u32, px: f32, w: f32) -> i32 {
+    (*ptr).engine.arp_accent_gesture(kind, px, w)
+}
+
 /// 1 while the arp pattern graph shows (the arp SHAPE is Pattern).
 #[no_mangle]
 pub unsafe extern "C" fn engine_arp_graph_on(ptr: *const WasmHost) -> u32 {
@@ -165,6 +172,21 @@ mod tests {
             assert_eq!(engine_arp_graph_on(e), 1);
             assert_eq!(engine_arp_graph_gesture(e, 3, 1.0, 141.0, 320.0, 160.0, 0), 1);
             assert_eq!(crate::engine_get_param(e, 5100), 0.0);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn the_arp_accent_lane_toggles_on_a_double_tap() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            crate::engine_set_param(e, 1900, bass_synth_dsp::arp::SHAPE_PATTERN as f32);
+            let before = crate::engine_get_param(e, 5100);
+            assert_eq!(engine_arp_accent_gesture(e, 0, 1.0, 320.0), -1);
+            assert_eq!(engine_arp_accent_gesture(e, 3, 1.0, 320.0), 1);
+            assert_ne!(crate::engine_get_param(e, 5100), before);
+            assert_eq!(engine_arp_accent_gesture(e, 3, 1.0, 320.0), 1);
+            assert_eq!(crate::engine_get_param(e, 5100), before);
             engine_destroy(e);
         }
     }

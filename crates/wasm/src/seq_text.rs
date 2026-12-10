@@ -1,6 +1,7 @@
 //! Readouts and small rules of the ARP / CLIP page, on the main-thread `SeqHost`. Text comes back in `bytes`.
 
 use crate::clips::SeqHost;
+use bass_synth_dsp::arp::SHAPE_PATTERN;
 use bass_synth_dsp::arp::{PatAuto, PatLaneStep};
 use bass_synth_dsp::clip::{LanePoint, MODE_RANDOM, MODE_RAND_END};
 use bass_synth_dsp::factory_arps::{RATE_NAMES, SHAPE_NAMES};
@@ -184,7 +185,85 @@ pub extern "C" fn seq_clip_time_used(_h: *mut SeqHost, mode: f32) -> u32 {
 /// 1 when arp pattern MODE `mode` uses the pattern TIME (slice) setting.
 #[no_mangle]
 pub extern "C" fn seq_arp_pat_time_used(_h: *mut SeqHost, mode: f32) -> u32 {
-    (3..=5).contains(&(mode.round() as i32)) as u32
+    pat_time_used(mode) as u32
+}
+
+fn pat_time_used(mode: f32) -> bool {
+    (3..=5).contains(&(mode.round() as i32))
+}
+
+/// ARP page panes, in page order (the shell's `ARP_PANE` ids).
+pub const ARP_PANES: [&str; 8] = ["pattern", "editor", "trans", "play", "retrig", "vel", "launch", "more"];
+pub const ARP_PANE_PATTERN: u32 = 0;
+pub const ARP_PANE_EDITOR: u32 = 1;
+pub const ARP_PANE_TRANSPOSE: u32 = 2;
+pub const ARP_PANE_PLAYBACK: u32 = 3;
+pub const ARP_PANE_RETRIGGER: u32 = 4;
+pub const ARP_PANE_VELOCITY: u32 = 5;
+pub const ARP_PANE_LAUNCH: u32 = 6;
+pub const ARP_PANE_MORE: u32 = 7;
+
+/// Pane of the ARP page that arp parameter `id` sits in when the page has no fixed place for it.
+fn arp_pane_of(id: u32) -> u32 {
+    match id {
+        seq::ARP_PAT_LENGTH
+        | seq::ARP_PAT_MODE
+        | seq::ARP_PAT_TIME
+        | seq::ARP_STEP_MODE
+        | seq::ARP_WRAP
+        | seq::ARP_WRAP_PITCH
+        | seq::ARP_WRAP_RANGE
+        | seq::ARP_ACCENT => ARP_PANE_EDITOR,
+        seq::ARP_RT_LAUNCH | seq::ARP_RT_RATE_ON | seq::ARP_RT_RATE | seq::ARP_RT_NOTE | seq::ARP_RT_FIRST => {
+            ARP_PANE_RETRIGGER
+        }
+        seq::ARP_VEL_ON | seq::ARP_VEL_RETRIG | seq::ARP_VEL_DECAY | seq::ARP_VEL_TARGET => ARP_PANE_VELOCITY,
+        seq::ARP_VEL_LO | seq::ARP_VEL_HI => ARP_PANE_VELOCITY,
+        seq::ARP_LAUNCH_QUANT => ARP_PANE_LAUNCH,
+        _ => ARP_PANE_MORE,
+    }
+}
+
+/// How pane `pane` of the ARP page shows under arp SHAPE `shape`: 0 hidden, 1 shown and folded on small
+/// screens, 2 shown open. The pattern editor's settings act only on the Pattern shape, so they show with it.
+fn arp_pane_state(pane: u32, shape: f32) -> u32 {
+    match pane {
+        ARP_PANE_EDITOR if shape.round() as u8 != SHAPE_PATTERN => 0,
+        ARP_PANE_PATTERN | ARP_PANE_EDITOR | ARP_PANE_TRANSPOSE | ARP_PANE_PLAYBACK => 2,
+        ARP_PANE_RETRIGGER | ARP_PANE_VELOCITY | ARP_PANE_LAUNCH | ARP_PANE_MORE => 1,
+        _ => 0,
+    }
+}
+
+/// 1 when arp parameter `id` shows: pattern TIME only for the pattern MODEs `pat_mode` that slice.
+fn arp_field_shown(id: u32, pat_mode: f32) -> bool {
+    id != seq::ARP_PAT_TIME || pat_time_used(pat_mode)
+}
+
+#[no_mangle]
+pub extern "C" fn seq_arp_pane_of(_h: *mut SeqHost, id: u32) -> u32 {
+    arp_pane_of(id)
+}
+
+#[no_mangle]
+pub extern "C" fn seq_arp_pane_state(_h: *mut SeqHost, pane: u32, shape: f32) -> u32 {
+    arp_pane_state(pane, shape)
+}
+
+#[no_mangle]
+pub extern "C" fn seq_arp_field_shown(_h: *mut SeqHost, id: u32, pat_mode: f32) -> u32 {
+    arp_field_shown(id, pat_mode) as u32
+}
+
+/// 1 when a note touched in the clip editor sounds: the clip is stopped, KB SPAN is off (the keys then play
+/// the synth, not the clip) and audio runs.
+fn clip_audible(clip_play: f32, kb_span: f32, running: bool) -> bool {
+    !on(clip_play) && !on(kb_span) && running
+}
+
+#[no_mangle]
+pub extern "C" fn seq_clip_audible(_h: *mut SeqHost, clip_play: f32, kb_span: f32, running: u32) -> u32 {
+    clip_audible(clip_play, kb_span, running != 0) as u32
 }
 
 /// Message for a failed `seq_clip_import_midi` (its negative result `code`).
@@ -309,5 +388,58 @@ mod tests {
         assert_eq!(seq_arp_pat_time_used(h, 3.0), 1);
         assert_eq!(seq_arp_pat_time_used(h, 5.0), 1);
         assert_eq!(seq_arp_pat_time_used(h, 6.0), 0);
+    }
+
+    #[test]
+    fn arp_pattern_editor_settings_show_only_with_the_pattern_shape() {
+        let h = core::ptr::null_mut();
+        let pattern = SHAPE_PATTERN as f32;
+        assert_eq!(seq_arp_pane_state(h, ARP_PANE_EDITOR, 0.0), 0, "hidden for Up");
+        assert_eq!(seq_arp_pane_state(h, ARP_PANE_EDITOR, 14.0), 0, "hidden for Random");
+        assert_eq!(seq_arp_pane_state(h, ARP_PANE_EDITOR, pattern), 2);
+        for id in [
+            seq::ARP_PAT_LENGTH,
+            seq::ARP_PAT_MODE,
+            seq::ARP_PAT_TIME,
+            seq::ARP_STEP_MODE,
+            seq::ARP_WRAP,
+            seq::ARP_WRAP_PITCH,
+            seq::ARP_WRAP_RANGE,
+            seq::ARP_ACCENT,
+        ] {
+            assert_eq!(seq_arp_pane_of(h, id), ARP_PANE_EDITOR, "{id}");
+        }
+        assert_eq!(seq_arp_pane_of(h, seq::ARP_KEY_LO), ARP_PANE_MORE);
+        assert_eq!(seq_arp_pane_of(h, seq::ARP_RT_RATE), ARP_PANE_RETRIGGER);
+        assert_eq!(seq_arp_pane_of(h, seq::ARP_VEL_HI), ARP_PANE_VELOCITY);
+        assert_eq!(seq_arp_pane_of(h, seq::ARP_LAUNCH_QUANT), ARP_PANE_LAUNCH);
+        assert_eq!(
+            seq_arp_field_shown(h, seq::ARP_PAT_TIME, 0.0),
+            0,
+            "Normal mode does not slice"
+        );
+        assert_eq!(seq_arp_field_shown(h, seq::ARP_PAT_TIME, 4.0), 1);
+        assert_eq!(seq_arp_field_shown(h, seq::ARP_PAT_LENGTH, 0.0), 1);
+    }
+
+    #[test]
+    fn arp_panes_a_phone_needs_start_open() {
+        let h = core::ptr::null_mut();
+        for p in [ARP_PANE_PATTERN, ARP_PANE_TRANSPOSE, ARP_PANE_PLAYBACK] {
+            assert_eq!(seq_arp_pane_state(h, p, 0.0), 2, "pane {p}");
+        }
+        for p in [ARP_PANE_RETRIGGER, ARP_PANE_VELOCITY, ARP_PANE_LAUNCH, ARP_PANE_MORE] {
+            assert_eq!(seq_arp_pane_state(h, p, 0.0), 1, "pane {p}");
+        }
+        assert_eq!(seq_arp_pane_state(h, 99, 0.0), 0);
+    }
+
+    #[test]
+    fn a_touched_clip_note_sounds_only_while_the_clip_is_stopped_and_kb_span_is_off() {
+        let h = core::ptr::null_mut();
+        assert_eq!(seq_clip_audible(h, 0.0, 0.0, 1), 1);
+        assert_eq!(seq_clip_audible(h, 1.0, 0.0, 1), 0, "the playing clip is heard instead");
+        assert_eq!(seq_clip_audible(h, 0.0, 2.0, 1), 0, "KB SPAN on");
+        assert_eq!(seq_clip_audible(h, 0.0, 0.0, 0), 0, "audio not running");
     }
 }

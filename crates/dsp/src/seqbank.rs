@@ -355,19 +355,6 @@ pub fn factory_arp_bank(i: usize) -> Vec<ArpSlot> {
         .collect()
 }
 
-fn scale_index(name: &str) -> u8 {
-    let alias = match name {
-        "Minor Pentatonic" => "Minor Pent",
-        "Major Pentatonic" => "Major Pent",
-        "Kit" => "Chromatic",
-        n => n,
-    };
-    SCALE_NAMES
-        .iter()
-        .position(|s| *s == alias)
-        .unwrap_or(SCALE_NAMES.len() - 1) as u8
-}
-
 fn clip_slot_of(c: &factory_clips::FactoryClip) -> ClipSlot {
     let mut set = CLIP_SET_DEFAULTS;
     set[CLIP_LENGTH_AT] = c.len16 as f32;
@@ -384,11 +371,6 @@ fn clip_slot_of(c: &factory_clips::FactoryClip) -> ClipSlot {
         notes: sorted(&notes),
         lanes: Vec::new(),
     }
-}
-
-/// Key and scale index of a factory clip, for the clip editor's KEY / SCALE.
-pub fn factory_clip_key(i: usize) -> Option<(u8, u8)> {
-    factory_clips::factory_clip(i).map(|c| (c.root % 12, scale_index(c.scale.name)))
 }
 
 /// Factory clip bank `i`: the first 12 clips of clip bank `i` that fit a slot (4 bars, 60 notes).
