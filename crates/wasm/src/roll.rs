@@ -13,6 +13,13 @@ pub(crate) struct RollHost {
     tools: ToolState,
 }
 
+impl RollHost {
+    /// The snap in ticks, the grid notes are recorded on.
+    pub(crate) fn grid(&self) -> f32 {
+        bass_synth_dsp::roll::SNAPS[self.roll.snap()].1 as f32
+    }
+}
+
 fn slot_notes(h: &SeqHost, slot: usize) -> Vec<RollNote> {
     let notes = &h.banks.clip.slots[slot.min(SLOTS - 1)].notes;
     notes
@@ -46,7 +53,8 @@ pub unsafe extern "C" fn roll_load(h: *mut SeqHost) -> u32 {
     h.roll.roll.notes.len() as u32
 }
 
-/// After the banks pulled the engine's parameters: takes the slot's notes when they differ; returns 1 then.
+/// After the banks pulled the engine's parameters: takes the slot's notes when they differ; returns 1 then
+/// (the page fits the view to them), 2 for notes a recording added (the view stays).
 #[no_mangle]
 pub unsafe extern "C" fn roll_pulled(h: *mut SeqHost) -> u32 {
     let h = &mut *h;
@@ -55,7 +63,11 @@ pub unsafe extern "C" fn roll_pulled(h: *mut SeqHost) -> u32 {
         return 0;
     }
     load(h);
-    1
+    if h.banks.take.on {
+        2
+    } else {
+        1
+    }
 }
 
 /// The edited notes into nums for `seq_apply_notes`; returns their count.

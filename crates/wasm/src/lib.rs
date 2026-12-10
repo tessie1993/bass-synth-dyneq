@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod assets;
+mod clip_rec;
 mod clips;
 mod conv;
 mod curves;

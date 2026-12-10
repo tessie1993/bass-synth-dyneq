@@ -4,9 +4,11 @@
 use crate::arp::LAUNCH_QUANT_BEATS;
 use crate::math::Rng;
 
-pub const CLIP_NOTES: usize = 60;
-/// Time unit is a 1/32 note; a clip is at most 4 bars.
-pub const CLIP_MAX_SIXTEENTHS: u8 = 64;
+pub const CLIP_NOTES: usize = 1024;
+/// Time unit is a 1/32 note; a clip is at most 16 bars.
+pub const CLIP_MAX_SIXTEENTHS: u16 = 256;
+/// Largest packed note: start 511, length 64, pitch 127, velocity 15.
+pub const CLIP_NOTE_MAX: f32 = 2_147_483_520.0;
 pub const CLIP_POLY: usize = 16;
 pub const CLIP_KEYS: usize = 8;
 /// Key that plays a clip untransposed when KB SPAN is on (C3 on the on-screen keyboard).
@@ -120,8 +122,8 @@ pub fn lane_value(points: &[LanePoint], lane: u8, t: f32) -> Option<f32> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipNote {
-    /// Start in 1/32 notes from the clip start (0..=127).
-    pub start: u8,
+    /// Start in 1/32 notes from the clip start (0..=511).
+    pub start: u16,
     /// Length in 1/32 notes (1..=64); 0 marks an empty slot.
     pub len: u8,
     pub pitch: u8,
@@ -131,8 +133,12 @@ pub struct ClipNote {
 
 impl ClipNote {
     pub fn new(start: u8, len: u8, pitch: u8, velocity: f32) -> Self {
+        Self::at(start as u16, len, pitch, velocity)
+    }
+
+    pub fn at(start: u16, len: u8, pitch: u8, velocity: f32) -> Self {
         Self {
-            start: start.min(127),
+            start: start.min(CLIP_MAX_SIXTEENTHS * 2 - 1),
             len: len.clamp(1, 64),
             pitch: pitch.min(127),
             vel: ((velocity * 16.0).round() as i32 - 1).clamp(0, 15) as u8,
@@ -143,27 +149,44 @@ impl ClipNote {
         (self.vel as f32 + 1.0) / 16.0
     }
 
-    /// One note per parameter: 0 = empty, otherwise 1 + start | (len-1)<<7 | pitch<<13 | vel<<20.
-    /// The largest value is 2^24, which f32 holds exactly.
+    /// One note per parameter: 0 = empty, otherwise 1 + x for x = start % 128 | (len-1)<<7 | pitch<<13 | vel<<20
+    /// | (start / 128)<<24. A note in the first 4 bars packs as an integer up to 2^24, exact in an f32; a later
+    /// start needs 26 bits, so x is written as the float (2^23 + x % 2^23) * 2^(x >> 23), from 2^25 to
+    /// `CLIP_NOTE_MAX`, which f32 also holds exactly.
     pub fn pack(&self) -> f32 {
         if self.len == 0 {
             return 0.0;
         }
-        let v =
-            self.start as u32 | ((self.len as u32 - 1) << 7) | ((self.pitch as u32) << 13) | ((self.vel as u32) << 20);
-        (v + 1) as f32
+        let x = (self.start as u32 & 127)
+            | ((self.len as u32 - 1) << 7)
+            | ((self.pitch as u32) << 13)
+            | ((self.vel as u32) << 20)
+            | ((self.start as u32 >> 7) << 24);
+        if x < 1 << 24 {
+            return (x + 1) as f32;
+        }
+        ((1 << 23) | (x & 0x7F_FFFF)) as f32 * (1u32 << (x >> 23)) as f32
     }
 
     pub fn unpack(v: f32) -> Self {
-        if !(v >= 1.0) || v > 16_777_216.0 {
+        if !(v >= 1.0) || v > CLIP_NOTE_MAX {
             return Self::default();
         }
-        let v = v as u32 - 1;
+        let x = if v <= 16_777_216.0 {
+            v as u32 - 1
+        } else {
+            let b = v.to_bits();
+            let e = ((b >> 23) & 0xFF) as i32 - 127 - 23;
+            if !(2..=7).contains(&e) {
+                return Self::default();
+            }
+            ((e as u32) << 23) | (b & 0x7F_FFFF)
+        };
         Self {
-            start: (v & 127) as u8,
-            len: ((v >> 7) & 63) as u8 + 1,
-            pitch: ((v >> 13) & 127) as u8,
-            vel: ((v >> 20) & 15) as u8,
+            start: ((x & 127) | ((x >> 24) << 7)) as u16,
+            len: ((x >> 7) & 63) as u8 + 1,
+            pitch: ((x >> 13) & 127) as u8,
+            vel: ((x >> 20) & 15) as u8,
         }
     }
 }
@@ -171,8 +194,8 @@ impl ClipNote {
 #[derive(Clone, Copy, Debug)]
 pub struct ClipParams {
     pub enabled: bool,
-    /// Clip length in 16th notes (1..=64).
-    pub length: u8,
+    /// Clip length in 16th notes (1..=256).
+    pub length: u16,
     /// Off, Mono (keys launch the clip transposed relative to C3), Poly (every held key plays its own
     /// transposed copy) or Offset (keys launch the clip from a later position, untransposed).
     pub kb_span: u8,
@@ -190,7 +213,7 @@ pub struct ClipParams {
     pub swing_div: f32, // beats: swing lengthens the first of each pair
     /// Loop markers in 16ths; `loop_end` 0 is the clip end. Normal, Reverse and Pendulum loop between them.
     pub loop_start: u8,
-    pub loop_end: u8,
+    pub loop_end: u16,
     /// Where playback starts on launch, in 16ths.
     pub offset: u8,
     /// RATE feel: 0 straight, 1 triplet, 2 dotted.
@@ -213,7 +236,7 @@ impl ClipParams {
         }
     }
 
-    fn feel_mul(&self) -> f32 {
+    pub(crate) fn feel_mul(&self) -> f32 {
         match self.feel {
             1 => 2.0 / 3.0,
             2 => 1.5,
@@ -563,7 +586,7 @@ impl Clip {
                 while j < steps.len() && steps[j].0 >= 0 && steps[j].1 <= 0.0 {
                     j += 1;
                 }
-                self.notes[slot] = ClipNote::new((i * 2) as u8, ((j - i) * 2) as u8, n as u8, vel);
+                self.notes[slot] = ClipNote::at((i * 2) as u16, ((j - i) * 2) as u8, n as u8, vel);
                 slot += 1;
             }
             i = j;
@@ -999,7 +1022,7 @@ mod tests {
 
     fn params(length: u8) -> ClipParams {
         ClipParams {
-            length,
+            length: length as u16,
             launch_quant: 0,
             ..Default::default()
         }
@@ -1172,7 +1195,7 @@ mod tests {
             p.mode = mode;
             p.offset = offset;
             p.loop_start = lo;
-            p.loop_end = hi;
+            p.loop_end = hi as u16;
             c.set_transport(true, &p, false);
             run(&mut c, &p, TICK * ticks).0.iter().map(|e| e.1).collect()
         };
@@ -1267,7 +1290,7 @@ mod tests {
             (-1, 0.0),
             (33, 0.0),
         ]);
-        let got: Vec<(u8, u8, u8)> = c
+        let got: Vec<(u16, u8, u8)> = c
             .notes
             .iter()
             .filter(|n| n.len > 0)

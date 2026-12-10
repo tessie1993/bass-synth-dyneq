@@ -6,7 +6,7 @@ use crate::BassSynthEngine;
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 54] = [
+const PARAM_RANGES: [(u32, u32); 55] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -35,6 +35,7 @@ const PARAM_RANGES: [(u32, u32); 54] = [
     // the clip slot before the clip's values, so a slot change does not take them along
     (1514, 1517),
     (1900, 1999),
+    (7000, 7963),
     (2000, 2199),
     (2200, 2235),
     (2300, 2345),
@@ -127,6 +128,8 @@ impl BassSynthEngine {
         (self.arp_params.vel_lo, self.arp_params.vel_hi) = (1, 127);
         self.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
         self.clip.clear_lanes();
+        // a patch from before 16-bar clips has lines for the first 60 notes only
+        self.clip.notes[crate::seqbank::CLIP_NOTE_FIRST..].fill(crate::clip::ClipNote::default());
         self.osc_coarse_st = [0.0; 3];
         for o in &mut self.osc_params {
             o.wt_smooth = false;
@@ -332,5 +335,48 @@ mod header_tests {
             assert!(!e.import_patch(bad), "{bad:?}");
             assert_eq!(e.get_param(0), 0.25, "{bad:?} leaves the engine alone");
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_note_tests {
+    use crate::clip::ClipNote;
+    use crate::seqbank::clip_note_param;
+    use crate::BassSynthEngine;
+
+    #[test]
+    fn sixteen_bar_notes_round_trip_and_an_old_patch_clears_them() {
+        let mut e = BassSynthEngine::new(48000.0);
+        e.set_param(1930, 256.0);
+        e.set_param(clip_note_param(3), ClipNote::at(140, 8, 50, 0.5).pack());
+        e.set_param(clip_note_param(700), ClipNote::at(500, 4, 62, 1.0).pack());
+        let text = e.export_patch();
+        let mut other = BassSynthEngine::new(48000.0);
+        assert!(other.import_patch(&text));
+        assert_eq!(other.get_param(1930), 256.0);
+        assert_eq!(other.clip.notes[3], e.clip.notes[3]);
+        assert_eq!(other.clip.notes[700], ClipNote::at(500, 4, 62, 1.0));
+        // a patch saved before clips held 1024 notes has lines up to note 60
+        let old: String = text
+            .lines()
+            .filter(|l| {
+                l.split('=')
+                    .next()
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .map_or(true, |id| id < 7000)
+            })
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        assert!(other.import_patch(&old));
+        assert_eq!(other.clip.notes[3], e.clip.notes[3]);
+        assert_eq!(
+            other.clip.notes[700].len, 0,
+            "notes past 60 are not left over from the last patch"
+        );
     }
 }

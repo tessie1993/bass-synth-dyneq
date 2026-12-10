@@ -384,7 +384,8 @@ pub mod seq {
 
     // Sizes the pages lay out by.
     offsets! { LIMITS:
-        CLIP_NOTES = 60,
+        CLIP_NOTES = 1024,
+        CLIP_MAX_BARS = 16,
         CLIP_LANE_POINTS = 64,
         CLIP_LANE_MACROS = 8,
         CLIP_LANE_VALUE_MAX = 127,
@@ -457,6 +458,7 @@ mod tests {
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);
+        assert_eq!(seq::CLIP_MAX_BARS * 16, crate::clip::CLIP_MAX_SIXTEENTHS as u32);
         assert_eq!(seq::CLIP_LANE_BASE, crate::seqbank::CLIP_LANE_BASE);
         assert_eq!(seq::CLIP_LANE_POINTS as usize, crate::clip::LANE_POINTS);
         assert_eq!(seq::CLIP_LANE_MACROS as usize, crate::clip::LANE_MACROS);

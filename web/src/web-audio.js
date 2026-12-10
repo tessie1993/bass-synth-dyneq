@@ -2898,6 +2898,11 @@ export class WebAudioHost {
     this._call([_aeCall('engine_rack_load', [n], { put: [{ to: 'ext', data }] })], { quiet: true });
   }
 
+  // The record command seq_rec_op gave for the Rust engine's clip recorder.
+  clipRec(cmd) {
+    this._call([_aeCall('engine_clip_rec', Array.from(cmd))]);
+  }
+
   // An arp slot's play button; the Rust engine decides whether it launches or stops.
   arpSlotPlay(slot) {
     this.seqRackSync();

@@ -1738,7 +1738,10 @@ mod tests {
     #[test]
     fn trim_and_compare() {
         let mut r = roll();
-        r.notes = (0..70).rev().map(|i| RollNote::new(i, 1, 40, 8, false)).collect();
+        r.notes = (0..CLIP_NOTES as i32 + 10)
+            .rev()
+            .map(|i| RollNote::new(i, 1, 40, 8, false))
+            .collect();
         r.trim();
         assert_eq!(r.notes.len(), CLIP_NOTES);
         assert_eq!(r.notes[0].s, 0);

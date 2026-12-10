@@ -10,9 +10,12 @@ import {
   SEQ_QUANT_NAMES,
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
-import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './web-audio.js';
+import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName, rustIds } from './web-audio.js';
 import { setAssetHandler } from './asset-import.js';
 
+// Record ops and what the page does after one (crates/dsp/src/clip_rec.rs)
+const REC_OP = rustIds('CLIP_REC_OP');
+const REC_FX = rustIds('CLIP_REC_FX');
 // Display list layout and sizes of crates/dsp/src/roll.rs (VIEW_HEAD, READOUT_W / _H, TOUCH_TAB_W / _H)
 const VIEW_HEAD = 26;
 const READOUT_W = 132;
@@ -96,6 +99,15 @@ export function mountClipUi(ctx) {
   const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo the note edit');
   histGrp.appendChild(undoBtn);
   histGrp.appendChild(redoBtn);
+  // Record into this clip: the Rust banks and engine decide, the buttons show seq_rec_view
+  const recGrp = group('sq-tb-rec', 'Record');
+  const recBtns = ['REC', 'MODE', 'METRO', 'COUNT_IN', 'KEEP', 'UNDO'].map((name) => {
+    const b = seqBtn('s2-toggle is-green sq-rec-ctl', '', '');
+    b.addEventListener('click', () => recOp(REC_OP[name]));
+    recGrp.appendChild(b);
+    return b;
+  });
+  recBtns[0].classList.add('sq-rec');
   const countLbl = seqEl('span', 'sq-count');
   countLbl.title = 'Notes in this clip';
   rollBar.appendChild(countLbl);
@@ -297,11 +309,44 @@ export function mountClipUi(ctx) {
   }
   function pullBanks() {
     if (host.seqPull()) {
-      if (sq('roll_pulled')) rc('roll_fit', 0, coarse());
+      if (sq('roll_pulled') === 1) rc('roll_fit', 0, coarse());
       save();
     }
     if (ctx.syncArpBank) ctx.syncArpBank();
     syncClipBank();
+  }
+  const recPhase = () => {
+    const t = host.getTelemetry();
+    return t ? t[TELE.clipRec] : 0;
+  };
+  function drawRec() {
+    const lines = sqText('seq_rec_view').split('\n');
+    const st = host.seqNumsOut(sq('seq_result', 0));
+    recBtns.forEach((b, i) => {
+      const [label, title] = (lines[i] || '').split('\t');
+      b.textContent = label || '';
+      b.title = title || '';
+      b.classList.toggle('is-active', !!st[2 * i]);
+      b.setAttribute('aria-pressed', st[2 * i] ? 'true' : 'false');
+      b.disabled = !st[2 * i + 1];
+    });
+  }
+  // Effects of seq_rec_op in the order Rust gives them: undo point, engine command, notes, controls.
+  function recEffects(fx) {
+    const cmd = host.seqNumsOut(sq('seq_result', 0));
+    if (fx & REC_FX.PUSH_UNDO) host.pushUndo();
+    if (fx & REC_FX.ENGINE) host.clipRec(cmd);
+    if (fx & REC_FX.NOTES) {
+      host.seqApply('seq_apply_slot', SEQ_CLIP);
+      sq('roll_load');
+      syncClipBank();
+    }
+    if (fx & REC_FX.VIEW) drawRec();
+  }
+  function recOp(code) {
+    host.ensureRunning().catch(() => {});
+    recEffects(sq('seq_rec_op', code, recPhase()));
+    save();
   }
   function commitEdit() {
     writeClipNotes(true);
@@ -1045,7 +1090,7 @@ export function mountClipUi(ctx) {
     showSlot();
     syncClipBank();
     save();
-    say(`Imported ${n} notes` + (dropped ? `, ${dropped} beyond 4 bars / ${SEQ_ID.CLIP_NOTES} notes left out` : ''));
+    say(`Imported ${n} notes` + (dropped ? `, ${dropped} beyond ${SEQ_ID.CLIP_MAX_BARS} bars / ${SEQ_ID.CLIP_NOTES} notes left out` : ''));
   }
   // A MIDI file dropped on the page or picked with the other imports lands in the selected clip
   setAssetHandler('midi', (bytes, name) => importMidi(bytes.buffer, name));
@@ -1192,6 +1237,7 @@ export function mountClipUi(ctx) {
       sl.el.dataset.state = runs[i] > 0 ? 'playing' : empty ? 'empty' : 'loaded';
     });
     rail.mark(a, runs);
+    drawRec();
     roll.draw();
   }
   let slotMask = 0;
@@ -1201,6 +1247,7 @@ export function mountClipUi(ctx) {
     if (!t || t.length <= TELE.clipPos) return;
     const pos = t[TELE.clipPos];
     if (t[TELE.clipSlots] !== slotMask) syncClipBank();
+    recEffects(sq('seq_rec_op', REC_OP.SYNC, t[TELE.clipRec]));
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
       // launched and waiting for its quantise point

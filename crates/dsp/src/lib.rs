@@ -7,6 +7,7 @@ pub mod arp;
 pub mod arp_graph;
 pub mod audition;
 pub mod clip;
+pub mod clip_rec;
 pub mod keyboard;
 pub mod miditools;
 #[rustfmt::skip]
@@ -947,6 +948,8 @@ pub struct BassSynthEngine {
     auditions: audition::Auditions,
     pub clip_params: ClipParams,
     pub clip: Clip,
+    /// Recording into the selected clip slot.
+    pub clip_rec: clip_rec::ClipRec,
     /// Clip slot the clip parameters (1925.., 1940..) edit and `clip` plays.
     clip_slot: u8,
     /// TRIGGER MODE: 0 Mono (one clip plays at a time), 1 Poly.
@@ -1128,6 +1131,7 @@ impl BassSynthEngine {
             arp_graph: arp_graph::ArpGraph::default(),
             auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
+            clip_rec: clip_rec::ClipRec::default(),
             clip: {
                 let mut c = Clip::default();
                 c.set_from_steps(&PATTERNS[0]);
@@ -1598,6 +1602,7 @@ impl BassSynthEngine {
             .clip
             .key_down(note, velocity.clamp(0.0, 1.0), &self.clip_params, quantise)
         {
+            self.rec_note_on(self.kb.conform(note), velocity.clamp(0.0, 1.0));
             self.seq_note_on(note, velocity);
         }
     }
@@ -1667,7 +1672,7 @@ impl BassSynthEngine {
             let len = self.clip_len.clamp(1, CLIP_STEPS);
             let steps: [(i8, f32); CLIP_STEPS] = core::array::from_fn(|i| (self.clip_notes[i], self.clip_vels[i]));
             self.clip.set_from_steps(&steps[..len]);
-            self.clip_params.length = len as u8;
+            self.clip_params.length = len as u16;
         }
     }
 
@@ -1686,6 +1691,7 @@ impl BassSynthEngine {
 
     fn input_note_off(&mut self, note: u8, release_velocity: f32) {
         if !self.clip.key_up(note, &self.clip_params) {
+            self.rec_note_off(self.kb.conform(note));
             self.seq_note_off(note, release_velocity.clamp(0.0, 1.0));
         }
     }
@@ -2433,6 +2439,7 @@ impl BassSynthEngine {
                     self.clip_events(&clip_out);
                 }
             }
+            let rec_click = if self.tail_render { 0.0 } else { self.rec_step() };
 
             if self.arp_params.enabled && !self.tail_render {
                 let clock = if self.any_clip_active() {
@@ -3630,6 +3637,8 @@ impl BassSynthEngine {
                 fin_r = fin_r * w + t[1];
                 self.switch_pos += 1;
             }
+            fin_l += rec_click;
+            fin_r += rec_click;
             blk_peak = blk_peak.max(fin_l.abs()).max(fin_r.abs());
 
             out_l[s] = flush_denormal(fin_l);
@@ -4191,11 +4200,11 @@ impl BassSynthEngine {
             1516 => self.clip_trig_oct = (v.max(0.0).round() as u8).min(seq_rack::TRIG_OCT_MAX),
             1517 => self.arp_trig_oct = (v.max(0.0).round() as u8).min(seq_rack::TRIG_OCT_MAX),
             1925 => self.clip_params.loop_start = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
-            1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
+            1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u16,
             1927 => self.clip_params.offset = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
             1928 => self.clip_params.feel = (v.max(0.0).round() as u8).min(2),
             1929 => self.clip_params.enabled = v >= 0.5,
-            1930 => self.clip_params.length = v.round().clamp(1.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
+            1930 => self.clip_params.length = v.round().clamp(1.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u16,
             1931 => self.clip_params.kb_span = (v.max(0.0).round() as u8).min(clip::SPAN_OFFSET),
             1932 => self.clip_params.trans = v.round().clamp(-24.0, 24.0) as i8,
             1933 => self.clip_params.mode = (v.max(0.0).round() as u8).min(clip::MODE_STATIC),
@@ -4205,7 +4214,11 @@ impl BassSynthEngine {
             1937 => self.clip_params.retrig = v >= 0.5,
             1938 => self.clip_params.velo_trig = v >= 0.5,
             1939 => self.clip_params.note_gate = v >= 0.5,
-            1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
+            1940..=1999 | 7000..=7963 => {
+                if let Some(k) = seqbank::clip_note_index(id) {
+                    self.clip.notes[k] = ClipNote::unpack(v);
+                }
+            }
             5400..=5463 => self.clip.lanes[(id - 5400) as usize] = clip::LanePoint::unpack(v),
             5000 => {
                 self.clip_params.offset_quant = (v.max(0.0).round() as u8).min(clip::CLIP_OFFSET_TICKS.len() as u8 - 1)
@@ -4791,7 +4804,7 @@ impl BassSynthEngine {
             1937 => self.clip_params.retrig as u8 as f32,
             1938 => self.clip_params.velo_trig as u8 as f32,
             1939 => self.clip_params.note_gate as u8 as f32,
-            1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
+            1940..=1999 | 7000..=7963 => seqbank::clip_note_index(id).map_or(0.0, |k| self.clip.notes[k].pack()),
             5400..=5463 => self.clip.lanes[(id - 5400) as usize].pack(),
             5000 => self.clip_params.offset_quant as f32,
             5010 => self.arp_params.pat.length as f32,
@@ -5105,6 +5118,7 @@ impl BassSynthEngine {
         dst[t::SOURCE_HAS_DATA] = flag(self.eq.analyzer.source_has_data);
         dst[t::TARGET_HAS_DATA] = flag(self.eq.analyzer.target_has_data);
         dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
+        dst[t::CLIP_REC] = self.clip_rec.phase as f32;
         if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
             for (o, st) in v.oscs.iter().enumerate() {
                 dst[OSC_TELE_BASE + o] = st.playhead;

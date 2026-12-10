@@ -1004,12 +1004,13 @@ fn arp_clip(t: &mut Table) {
     t.pct(1922, "Arp Velocity Target", 0.005);
     t.choice(1923, "Arp Launch Quant", 7.0);
     t.int(1924, "Arp Slot", 0.0, 11.0, "");
-    t.int(1925, "Clip Loop Start", 0.0, 63.0, "");
-    t.int(1926, "Clip Loop End", 0.0, 64.0, "");
-    t.int(1927, "Clip Offset", 0.0, 63.0, "");
+    let bars16 = crate::clip::CLIP_MAX_SIXTEENTHS as f32;
+    t.int(1925, "Clip Loop Start", 0.0, bars16 - 1.0, "");
+    t.int(1926, "Clip Loop End", 0.0, bars16, "");
+    t.int(1927, "Clip Offset", 0.0, bars16 - 1.0, "");
     t.choice(1928, "Clip Rate Feel", 2.0);
     t.toggle(1929, "Clip On");
-    t.int(1930, "Clip Length", 1.0, 64.0, "");
+    t.int(1930, "Clip Length", 1.0, bars16, "");
     t.choice(1931, "Clip KB Span", 3.0);
     t.int(1932, "Clip Transpose", -24.0, 24.0, "st");
     t.choice(1933, "Clip Mode", 8.0);
@@ -1019,8 +1020,9 @@ fn arp_clip(t: &mut Table) {
     t.toggle(1937, "Clip Retrig");
     t.toggle(1938, "Clip Velo Trig");
     t.toggle(1939, "Clip Note Gate");
-    for n in 0..60 {
-        t.int(1940 + n, format!("Clip Note {}", n + 1), 0.0, 16777216.0, "");
+    for k in 0..crate::clip::CLIP_NOTES {
+        let id = crate::seqbank::clip_note_param(k);
+        t.int(id, format!("Clip Note {}", k + 1), 0.0, crate::clip::CLIP_NOTE_MAX, "");
     }
     t.choice(5000, "Clip Offset Quant", 5.0);
     t.int(5010, "Arp Pattern Length", 1.0, 64.0, "");

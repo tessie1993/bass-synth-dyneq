@@ -37,7 +37,7 @@ pub struct MtCtx {
     pub max_notes: usize,
 }
 
-pub const MAX_START: i32 = 127;
+pub const MAX_START: i32 = 511;
 pub const MAX_LEN: i32 = 64;
 
 pub const SCALE_NAMES: [&str; 13] = [
@@ -196,7 +196,7 @@ fn sanitize(ctx: &MtCtx, notes: &mut Vec<MtNote>) {
     for n in notes.iter_mut() {
         n.pitch = n.pitch.clamp(0, 127);
         n.vel = n.vel.clamp(0, 15);
-        n.len = n.len.clamp(1, MAX_LEN).min(128 - n.start);
+        n.len = n.len.clamp(1, MAX_LEN).min(MAX_START + 1 - n.start);
     }
     notes.sort_by(|a, b| a.start.cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     notes.dedup_by(|a, b| a.start == b.start && a.pitch == b.pitch);
@@ -359,7 +359,7 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                 if pi(params, 4, 1) > 0 && !tones.contains(&n.pitch) {
                     tones.insert(0, n.pitch);
                 }
-                emit_chord(&mut out, &tones, n.start, n.len, n.vel, strum, 128);
+                emit_chord(&mut out, &tones, n.start, n.len, n.vel, strum, MAX_START + 1);
             }
             merge(ctx, keep, out)
         }
@@ -1008,6 +1008,31 @@ mod tests {
         let gen = run(TOOL_EUCLID, &c, &[2.0, 2.0, 0.0, 2.0, 2.0, 0.0, 0.0], &src);
         assert!(gen.iter().any(|n| n.start == 0 && n.pitch == 60));
         assert!(gen.iter().filter(|n| n.sel).all(|n| n.start >= 8 && n.start < 12));
+    }
+
+    #[test]
+    fn tools_work_on_notes_past_eight_bars() {
+        let c = MtCtx {
+            clip_len: MAX_START + 1,
+            ..ctx(3)
+        };
+        let out = run(
+            TOOL_CHORDS,
+            &c,
+            &params_for(TOOL_CHORDS),
+            &[MtNote::new(300, 8, 45, 12)],
+        );
+        assert!(
+            out.len() > 1 && out.iter().all(|n| n.start >= 300 && n.start + n.len <= 308),
+            "{out:?}"
+        );
+        let out = run(
+            TOOL_TRANSPOSE,
+            &c,
+            &params_for(TOOL_TRANSPOSE),
+            &[MtNote::new(508, 8, 45, 12)],
+        );
+        assert_eq!(out.iter().map(|n| (n.start, n.len)).collect::<Vec<_>>(), [(508, 4)]);
     }
 
     #[test]

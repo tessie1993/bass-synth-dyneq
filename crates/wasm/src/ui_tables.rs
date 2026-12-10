@@ -283,6 +283,20 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     ]
     .into_iter()
     .map(|(n, r)| ("READOUT", n, r as u32));
+    use bass_synth_dsp::clip_rec as cr;
+    let clip_rec = [
+        ("CLIP_REC_OP", "SYNC", cr::OP_SYNC),
+        ("CLIP_REC_OP", "REC", cr::OP_REC),
+        ("CLIP_REC_OP", "KEEP", cr::OP_KEEP),
+        ("CLIP_REC_OP", "UNDO", cr::OP_UNDO),
+        ("CLIP_REC_OP", "MODE", cr::OP_MODE),
+        ("CLIP_REC_OP", "METRO", cr::OP_METRO),
+        ("CLIP_REC_OP", "COUNT_IN", cr::OP_COUNT_IN),
+        ("CLIP_REC_FX", "PUSH_UNDO", cr::FX_PUSH_UNDO),
+        ("CLIP_REC_FX", "ENGINE", cr::FX_ENGINE),
+        ("CLIP_REC_FX", "NOTES", cr::FX_NOTES),
+        ("CLIP_REC_FX", "VIEW", cr::FX_VIEW),
+    ];
     lfo.chain(rack)
         .chain(slot)
         .chain(eq)
@@ -300,6 +314,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(sc)
         .chain(knob)
         .chain(readout)
+        .chain(clip_rec)
         .collect()
 }
 
@@ -403,6 +418,8 @@ mod tests {
         assert_eq!(code("FX_RACK_OP", "modulePreset"), 5);
         assert_eq!(code("FX_SLOT_OP", "duplicate"), 3);
         assert_eq!(code("FX_SLOT_OP", "edit"), 6);
+        assert_eq!(code("CLIP_REC_OP", "COUNT_IN"), bass_synth_dsp::clip_rec::OP_COUNT_IN);
+        assert_eq!(code("CLIP_REC_FX", "VIEW"), bass_synth_dsp::clip_rec::FX_VIEW);
         assert_eq!(code("FX_SLOT", "COPY"), 256);
         assert_eq!(code("FX_SLOT", "BYPASSED"), 512);
         assert_eq!(code("EQ_ACTION", "RESET_BANDS"), 9);

@@ -2,8 +2,10 @@
 //! step texts or built from progressions, and banks of excerpts from public-domain and CC0 MIDI files.
 //! Everything is stored relative to a root so it transposes on load.
 
-use crate::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
+use crate::clip::{ClipNote, CLIP_NOTES};
 use crate::BassSynthEngine;
+
+const FACTORY_MAX_SIXTEENTHS: u8 = 64;
 
 #[path = "factory_clips_ext/mod.rs"]
 mod ext;
@@ -545,7 +547,7 @@ pub fn factory_clip(i: usize) -> Option<FactoryClip> {
     let x = def(i)?;
     let (mut notes, steps) = x.body;
     notes.sort_by_key(|n| (n.start, n.off));
-    let len16 = (steps.div_ceil(16) * 16).clamp(16, CLIP_MAX_SIXTEENTHS);
+    let len16 = (steps.div_ceil(16) * 16).clamp(16, FACTORY_MAX_SIXTEENTHS);
     for n in &mut notes {
         n.len = n.len.clamp(1, 64).min(len16 * 2 - n.start.min(len16 * 2 - 1));
     }
@@ -569,7 +571,7 @@ impl BassSynthEngine {
         let notes = c.clip_notes(transpose);
         self.set_param(1930, c.len16 as f32);
         for k in 0..CLIP_NOTES {
-            self.set_param(1940 + k as u32, notes.get(k).map_or(0.0, |n| n.pack()));
+            self.set_param(crate::seqbank::clip_note_param(k), notes.get(k).map_or(0.0, |n| n.pack()));
         }
         true
     }
@@ -738,7 +740,7 @@ mod tests {
     fn clips_fit_the_clip_limits() {
         for c in all() {
             assert!(!c.notes.is_empty() && c.notes.len() <= CLIP_NOTES, "{}: {} notes", c.name, c.notes.len());
-            assert!(c.len16 >= 16 && c.len16 <= CLIP_MAX_SIXTEENTHS && c.len16 % 16 == 0, "{}", c.name);
+            assert!(c.len16 >= 16 && c.len16 <= FACTORY_MAX_SIXTEENTHS && c.len16 % 16 == 0, "{}", c.name);
             for n in &c.notes {
                 assert!(n.len >= 1 && n.len <= 64, "{}: zero or long note", c.name);
                 assert!(n.start as u16 + n.len as u16 <= c.len16 as u16 * 2, "{}: note past the end", c.name);
@@ -887,7 +889,7 @@ mod tests {
             }
             let mut clip = Clip::default();
             clip.notes = e.clip.notes;
-            let p = crate::clip::ClipParams { length: c.len16, launch_quant: 0, swing: 0.0, ..e.clip_params };
+            let p = crate::clip::ClipParams { length: c.len16 as u16, launch_quant: 0, swing: 0.0, ..e.clip_params };
             clip.set_transport(true, &p, false);
             let (mut rng, mut out, mut ons) = (Rng::new(1), ClipOut::default(), 0);
             for s in 0..c.len16 as usize * 2 * 3000 - 1 {

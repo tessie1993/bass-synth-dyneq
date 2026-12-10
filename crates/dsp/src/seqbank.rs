@@ -2,6 +2,7 @@
 //! libraries, user banks and clips, the slot clipboard, clip note undo and a binary blob for storage.
 
 use crate::clip::{ClipNote, LanePoint, CLIP_MAX_SIXTEENTHS, CLIP_NOTES, LANE_MACROS, LANE_POINTS};
+use crate::clip_rec::{RecSettings, Take};
 use crate::factory_arps::{self, ARP_CATEGORIES};
 use crate::factory_clips::{self, CLIP_BANKS};
 use crate::miditools::SCALE_NAMES;
@@ -11,6 +12,31 @@ pub const KIND_ARP: usize = 0;
 pub const KIND_CLIP: usize = 1;
 pub const ARP_SLOT_PARAM: u32 = 1924;
 pub const CLIP_NOTE_BASE: u32 = 1940;
+/// Clip notes 1-60 are parameters from `CLIP_NOTE_BASE`, as they were when a clip held 60 notes; notes 61 on
+/// follow from `CLIP_NOTE_EXT_BASE`.
+pub const CLIP_NOTE_FIRST: usize = 60;
+pub const CLIP_NOTE_EXT_BASE: u32 = 7000;
+
+/// Parameter of clip note `k`.
+pub const fn clip_note_param(k: usize) -> u32 {
+    if k < CLIP_NOTE_FIRST {
+        CLIP_NOTE_BASE + k as u32
+    } else {
+        CLIP_NOTE_EXT_BASE + (k - CLIP_NOTE_FIRST) as u32
+    }
+}
+
+/// Clip note a parameter holds.
+pub fn clip_note_index(id: u32) -> Option<usize> {
+    let first = CLIP_NOTE_FIRST as u32;
+    match id {
+        _ if (CLIP_NOTE_BASE..CLIP_NOTE_BASE + first).contains(&id) => Some((id - CLIP_NOTE_BASE) as usize),
+        _ if (CLIP_NOTE_EXT_BASE..CLIP_NOTE_EXT_BASE + CLIP_NOTES as u32 - first).contains(&id) => {
+            Some((id - CLIP_NOTE_EXT_BASE) as usize + CLIP_NOTE_FIRST)
+        }
+        _ => None,
+    }
+}
 /// Clip slot the clip parameters edit, and the clip module's TRIGGER MODE.
 pub const CLIP_SLOT_PARAM: u32 = 1514;
 pub const CLIP_TRIGGER_PARAM: u32 = 1515;
@@ -20,9 +46,12 @@ pub const ARP_TRIG_OCT_PARAM: u32 = 1517;
 /// First of the clip's macro lane point parameters.
 pub const CLIP_LANE_BASE: u32 = 5400;
 const HISTORY_MAX: usize = 100;
+/// The fourth layout: clip slots hold up to 1024 notes over 16 bars (a two-byte note count and start), and the
+/// record settings follow the trigger octaves.
+const BLOB_MAGIC: &[u8; 4] = b"SQB4";
 /// The third layout: arp slots carry the automation lanes, clip slots their macro lane points; the clip
 /// TRIGGER MODE and the clip and arp trigger octaves after the key, scale and preview slot.
-const BLOB_MAGIC: &[u8; 4] = b"SQB3";
+const BLOB_MAGIC_V3: &[u8; 4] = b"SQB3";
 /// The second layout: no lanes, TRIGGER MODE or trigger octaves.
 const BLOB_MAGIC_V2: &[u8; 4] = b"SQB2";
 /// The first layout: arp slots without the pattern, clip slots without the offset quantise.
@@ -99,7 +128,7 @@ pub const CLIP_RACK_IDS: [u32; CLIP_RACK_N] = {
     }
     let mut k = 0;
     while k < CLIP_NOTES {
-        a[CLIP_SET_N + k] = CLIP_NOTE_BASE + k as u32;
+        a[CLIP_SET_N + k] = clip_note_param(k);
         k += 1;
     }
     let mut k = 0;
@@ -113,7 +142,7 @@ pub const CLIP_RACK_IDS: [u32; CLIP_RACK_N] = {
 /// A clip slot note in 1/32 ticks; muted notes stay in the slot but do not play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SlotNote {
-    pub s: u8,
+    pub s: u16,
     pub l: u8,
     pub p: u8,
     pub v: u8,
@@ -122,17 +151,18 @@ pub struct SlotNote {
 
 impl SlotNote {
     pub fn new(s: i32, l: i32, p: i32, v: i32, m: bool) -> Self {
-        let s = s.clamp(0, 127);
+        let end = CLIP_MAX_SIXTEENTHS as i32 * 2;
+        let s = s.clamp(0, end - 1);
         Self {
-            s: s as u8,
-            l: l.clamp(1, 64).min(128 - s) as u8,
+            s: s as u16,
+            l: l.clamp(1, 64).min(end - s) as u8,
             p: p.clamp(0, 127) as u8,
             v: v.clamp(0, 15) as u8,
             m,
         }
     }
 
-    fn clip_note(&self) -> ClipNote {
+    pub(crate) fn clip_note(&self) -> ClipNote {
         ClipNote {
             start: self.s,
             len: self.l,
@@ -187,11 +217,11 @@ impl Default for ClipSlot {
 }
 
 impl ClipSlot {
-    pub fn length16(&self) -> u8 {
-        self.set[CLIP_LENGTH_AT].round().clamp(1.0, CLIP_MAX_SIXTEENTHS as f32) as u8
+    pub fn length16(&self) -> u16 {
+        self.set[CLIP_LENGTH_AT].round().clamp(1.0, CLIP_MAX_SIXTEENTHS as f32) as u16
     }
 
-    /// The 60 clip note parameters: unmuted notes in start order.
+    /// The clip note parameters: unmuted notes in start order.
     pub fn packed(&self) -> [f32; CLIP_NOTES] {
         let mut out = [0.0; CLIP_NOTES];
         for (o, n) in out.iter_mut().zip(self.notes.iter().filter(|n| !n.m)) {
@@ -314,6 +344,10 @@ pub struct SeqBanks {
     /// MIDI Input Trigger Octave of the clip and the arp module (0 Off).
     pub clip_trig_oct: u8,
     pub arp_trig_oct: u8,
+    /// Record mode, metronome and count-in of the clip page.
+    pub rec: RecSettings,
+    /// A recording into the active clip slot in progress.
+    pub take: Take,
     arp_board: Option<ArpSlot>,
     clip_board: Option<ClipSlot>,
     pub hist: NoteHistory,
@@ -333,6 +367,8 @@ impl Default for SeqBanks {
             clip_trigger: 0,
             clip_trig_oct: crate::seq_rack::TRIG_OCT_DEFAULT,
             arp_trig_oct: crate::seq_rack::TRIG_OCT_DEFAULT,
+            rec: RecSettings::default(),
+            take: Take::default(),
             arp_board: None,
             clip_board: None,
             hist: NoteHistory::default(),
@@ -398,7 +434,7 @@ pub fn factory_clip_bank(i: usize) -> Vec<ClipSlot> {
     };
     (0..factory_clips::CLIP_COUNT)
         .filter_map(factory_clips::factory_clip)
-        .filter(|c| c.bank == *bank && c.len16 <= CLIP_MAX_SIXTEENTHS && c.notes.len() <= CLIP_NOTES)
+        .filter(|c| c.bank == *bank && c.len16 as u16 <= CLIP_MAX_SIXTEENTHS && c.notes.len() <= CLIP_NOTES)
         .take(SLOTS)
         .map(|c| clip_slot_of(&c))
         .collect()
@@ -639,12 +675,7 @@ impl SeqBanks {
                 (CLIP_TRIG_OCT_PARAM, self.clip_trig_oct as f32),
             ];
             v.extend(CLIP_SET_IDS.iter().copied().zip(s.set));
-            v.extend(
-                s.packed()
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &x)| (CLIP_NOTE_BASE + k as u32, x)),
-            );
+            v.extend(s.packed().iter().enumerate().map(|(k, &x)| (clip_note_param(k), x)));
             v.extend(
                 s.lane_packed()
                     .iter()
@@ -679,7 +710,7 @@ impl SeqBanks {
         .chain(ARP_IDS)
         .chain(CLIP_SET_IDS)
         .chain((0..LANE_POINTS as u32).map(|k| CLIP_LANE_BASE + k))
-        .chain((0..CLIP_NOTES as u32).map(|k| CLIP_NOTE_BASE + k))
+        .chain((0..CLIP_NOTES).map(clip_note_param))
     }
 
     /// Takes over slot values the engine changed by other routes (undo, presets, automation);
@@ -709,8 +740,8 @@ impl SeqBanks {
             (self.clip_trigger, self.clip_trig_oct, self.arp_trig_oct) = (trigger, clip_oct, arp_oct);
             changed = true;
         }
-        let live: Vec<SlotNote> = (0..CLIP_NOTES as u32)
-            .map(|k| ClipNote::unpack(get(CLIP_NOTE_BASE + k)))
+        let live: Vec<SlotNote> = (0..CLIP_NOTES)
+            .map(|k| ClipNote::unpack(get(clip_note_param(k))))
             .filter(|n| n.len > 0)
             .map(|n| SlotNote::new(n.start as i32, n.len as i32, n.pitch as i32, n.vel as i32, false))
             .collect();
@@ -718,9 +749,16 @@ impl SeqBanks {
         let c = self.clip.active;
         let mine: Vec<SlotNote> = self.clip.slots[c].notes.iter().filter(|n| !n.m).copied().collect();
         if live != mine {
-            self.clip.slots[c].notes = live;
+            if self.take.on {
+                // a take in progress: the notes are an edit not yet kept, the muted ones stay
+                let muted = self.clip.slots[c].notes.iter().filter(|n| n.m).copied();
+                let all: Vec<SlotNote> = live.into_iter().chain(muted).collect();
+                self.clip.slots[c].notes = sorted(&all);
+            } else {
+                self.clip.slots[c].notes = live;
+                self.reset_history();
+            }
             self.clip.modified = true;
-            self.reset_history();
             changed = true;
         }
         let lanes: Vec<LanePoint> = (0..LANE_POINTS as u32)
@@ -746,6 +784,10 @@ impl SeqBanks {
     // ---- clip note editing ----
 
     pub fn reset_history(&mut self) {
+        self.take = Take {
+            phase: self.take.phase,
+            ..Take::default()
+        };
         self.hist = NoteHistory {
             base: self.active_clip().notes.clone(),
             ..NoteHistory::default()
@@ -793,7 +835,7 @@ impl SeqBanks {
     }
 
     /// Imported notes replace the active clip with a new length; one undo step.
-    pub fn import(&mut self, name: &str, notes: &[SlotNote], len16: u8) {
+    pub fn import(&mut self, name: &str, notes: &[SlotNote], len16: u16) {
         let c = self.active_clip_mut();
         c.name = name.trim().chars().take(24).collect();
         c.genre.clear();
@@ -874,7 +916,7 @@ impl SeqBanks {
     pub fn load_library_clip(&mut self, i: usize) -> bool {
         let c = if i < factory_clips::CLIP_COUNT {
             match factory_clips::factory_clip(i) {
-                Some(c) if c.len16 <= CLIP_MAX_SIXTEENTHS => clip_slot_of(&c),
+                Some(c) if c.len16 as u16 <= CLIP_MAX_SIXTEENTHS => clip_slot_of(&c),
                 _ => return false,
             }
         } else {
@@ -904,12 +946,14 @@ impl SeqBanks {
         }
         w.extend_from_slice(&[self.clip_key, self.clip_scale, self.preview as u8]);
         w.extend_from_slice(&[self.clip_trigger, self.clip_trig_oct, self.arp_trig_oct]);
+        w.extend_from_slice(&self.rec.to_bytes());
         w
     }
 
     pub fn from_blob(b: &[u8]) -> Option<Self> {
         let ver = match b.get(..4)? {
-            m if m == BLOB_MAGIC => 3,
+            m if m == BLOB_MAGIC => 4,
+            m if m == BLOB_MAGIC_V3 => 3,
             m if m == BLOB_MAGIC_V2 => 2,
             m if m == BLOB_MAGIC_V1 => 1,
             _ => return None,
@@ -933,6 +977,11 @@ impl SeqBanks {
             let d = crate::seq_rack::TRIG_OCT_DEFAULT;
             (0, d, d)
         };
+        let rec = if ver >= 4 {
+            RecSettings::from_bytes([r.u8()?, r.u8()?, r.u8()?])
+        } else {
+            RecSettings::default()
+        };
         let mut s = Self {
             arp,
             clip,
@@ -945,6 +994,7 @@ impl SeqBanks {
             clip_trigger,
             clip_trig_oct,
             arp_trig_oct,
+            rec,
             ..Self::default()
         };
         s.reset_history();
@@ -976,9 +1026,10 @@ fn put_clip(w: &mut Vec<u8>, s: &ClipSlot) {
     put_str(w, &s.genre);
     put_u16(w, s.bpm);
     put_f32s(w, &s.set);
-    w.push(s.notes.len() as u8);
+    put_u16(w, s.notes.len() as u16);
     for n in &s.notes {
-        w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
+        w.extend_from_slice(&n.s.to_le_bytes());
+        w.extend_from_slice(&[n.l, n.p, n.v | (n.m as u8) << 7]);
     }
     w.push(s.lanes.len() as u8);
     for p in &s.lanes {
@@ -1065,16 +1116,18 @@ fn get_clip(r: &mut Rd) -> Option<ClipSlot> {
     } else {
         r.f32s()?
     };
-    let n = r.u8()? as usize;
-    let mut notes = Vec::with_capacity(n);
+    let wide = r.ver >= 4;
+    let n = if wide { r.u16()? as usize } else { r.u8()? as usize };
+    let mut notes = Vec::with_capacity(n.min(CLIP_NOTES));
     for _ in 0..n {
-        let q = r.take(4)?;
+        let s = if wide { r.u16()? as i32 } else { r.u8()? as i32 };
+        let q = r.take(3)?;
         notes.push(SlotNote::new(
+            s,
             q[0] as i32,
             q[1] as i32,
-            q[2] as i32,
-            (q[3] & 15) as i32,
-            q[3] & 128 != 0,
+            (q[2] & 15) as i32,
+            q[2] & 128 != 0,
         ));
     }
     let mut lanes = Vec::new();
@@ -1319,7 +1372,7 @@ mod tests {
         b.arp_trig_oct = 5;
         assert_eq!(b.active_clip().lane_points(2).len(), 2);
         let blob = b.to_blob();
-        assert_eq!(&blob[..4], b"SQB3");
+        assert_eq!(&blob[..4], b"SQB4");
         let c = SeqBanks::from_blob(&blob).unwrap();
         assert_eq!((c.clip_trigger, c.clip_trig_oct, c.arp_trig_oct), (1, 0, 5));
         assert_eq!(c.arp, b.arp);
@@ -1345,7 +1398,7 @@ mod tests {
             put_f32s(w, &s.set[..CLIP_SET_V1_N]);
             w.push(s.notes.len() as u8);
             for n in &s.notes {
-                w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
+                w.extend_from_slice(&[n.s as u8, n.l, n.p, n.v | (n.m as u8) << 7]);
             }
         }
         let mut w = b"SQB1".to_vec();
@@ -1375,7 +1428,7 @@ mod tests {
             put_f32s(w, &s.set);
             w.push(s.notes.len() as u8);
             for n in &s.notes {
-                w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
+                w.extend_from_slice(&[n.s as u8, n.l, n.p, n.v | (n.m as u8) << 7]);
             }
         }
         let mut w = b"SQB2".to_vec();
@@ -1389,6 +1442,108 @@ mod tests {
         }
         w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
         w
+    }
+
+    /// The third layout, written the way it was before clips held 16 bars and 1024 notes and the record
+    /// settings were stored.
+    fn v3_blob(b: &SeqBanks) -> Vec<u8> {
+        fn clip(w: &mut Vec<u8>, s: &ClipSlot) {
+            put_str(w, &s.name);
+            put_str(w, &s.genre);
+            put_u16(w, s.bpm);
+            put_f32s(w, &s.set);
+            w.push(s.notes.len() as u8);
+            for n in &s.notes {
+                w.extend_from_slice(&[n.s as u8, n.l, n.p, n.v | (n.m as u8) << 7]);
+            }
+            w.push(s.lanes.len() as u8);
+            for p in &s.lanes {
+                w.extend_from_slice(&[p.tick, p.lane, p.value]);
+            }
+        }
+        let mut w = b"SQB3".to_vec();
+        put_bank(&mut w, &b.arp, put_arp);
+        put_bank(&mut w, &b.clip, clip);
+        put_list(&mut w, &b.user_arp, put_arp);
+        put_list(&mut w, &b.user_clip, clip);
+        put_u16(&mut w, b.user_clips.len() as u16);
+        for c in &b.user_clips {
+            clip(&mut w, c);
+        }
+        w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
+        w.extend_from_slice(&[b.clip_trigger, b.clip_trig_oct, b.arp_trig_oct]);
+        w
+    }
+
+    #[test]
+    fn third_layout_blobs_load_identically_with_the_record_settings_at_their_defaults() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_ARP, 5);
+        b.edit(1906, 4.0);
+        b.save_user(KIND_ARP, "Arps");
+        b.select(KIND_CLIP, 7);
+        b.edit(1932, 2.0);
+        b.live_notes(&[SlotNote { m: true, ..note(4, 40) }, note(0, 30), note(126, 34)]);
+        assert!(b.record_lane(1, 12, 77));
+        b.save_user(KIND_CLIP, "Kept");
+        b.save_user_clip("Riff");
+        b.clip_key = 9;
+        b.preview = 3;
+        b.clip_trigger = 1;
+        b.clip_trig_oct = 2;
+        b.arp_trig_oct = 4;
+        b.rec = RecSettings::from_bytes([crate::clip_rec::REC_EXTEND, 0, 0]);
+        let old = v3_blob(&b);
+        let c = SeqBanks::from_blob(&old).unwrap();
+        assert_eq!(c.arp, b.arp);
+        assert_eq!(c.clip, b.clip);
+        assert_eq!(c.user_arp, b.user_arp);
+        assert_eq!(c.user_clip, b.user_clip);
+        assert_eq!(c.user_clips, b.user_clips);
+        assert_eq!((c.clip_key, c.clip_scale, c.preview), (9, b.clip_scale, 3));
+        assert_eq!((c.clip_trigger, c.clip_trig_oct, c.arp_trig_oct), (1, 2, 4));
+        assert_eq!(c.rec, RecSettings::default());
+        assert_eq!(c.slot_pairs(KIND_CLIP), b.slot_pairs(KIND_CLIP));
+        assert!(SeqBanks::from_blob(&old[..old.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn clips_hold_sixteen_bars_and_1024_notes_through_the_engine_and_the_blob() {
+        assert_eq!((clip_note_param(0), clip_note_param(59)), (CLIP_NOTE_BASE, 1999));
+        assert_eq!((clip_note_param(60), clip_note_param(CLIP_NOTES - 1)), (7000, 7963));
+        assert_eq!((clip_note_index(1999), clip_note_index(7000)), (Some(59), Some(60)));
+        assert_eq!((clip_note_index(7964), clip_note_index(1939)), (None, None));
+        let mut b = SeqBanks::default();
+        b.select(KIND_CLIP, 1);
+        let many: Vec<SlotNote> = (0..CLIP_NOTES as i32 + 6)
+            .map(|i| note(i % 512, 30 + i / 512))
+            .collect();
+        b.live_notes(&many);
+        assert_eq!(
+            b.active_clip().notes.len(),
+            CLIP_NOTES,
+            "the notes past the cap are dropped"
+        );
+        assert_eq!(b.active_clip().notes.last().map(|n| (n.s, n.l)), Some((508, 2)));
+        assert_eq!(note(600, 30).s, 511, "a start past 16 bars lands on the last tick");
+        assert_eq!(note(511, 30).l, 1, "and ends at the clip end");
+        b.edit(1930, 256.0);
+        let mut e = BassSynthEngine::new(48_000.0);
+        for (id, v) in b.slot_pairs(KIND_CLIP) {
+            e.set_param(id, v);
+        }
+        assert_eq!(e.clip_params.length, CLIP_MAX_SIXTEENTHS);
+        e.set_param(1930, 400.0);
+        assert_eq!(e.get_param(1930), 256.0);
+        e.set_param(1930, 256.0);
+        assert!(e.get_param(7963) > 0.0);
+        let mut c = SeqBanks::default();
+        c.select(KIND_CLIP, 1);
+        assert!(c.pull(|id| e.get_param(id)));
+        assert_eq!(c.active_clip().notes, b.active_clip().notes);
+        assert_eq!(c.active_clip().set, b.active_clip().set);
+        let back = SeqBanks::from_blob(&b.to_blob()).unwrap();
+        assert_eq!(back.clip, b.clip);
     }
 
     #[test]
