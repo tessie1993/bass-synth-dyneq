@@ -69,7 +69,7 @@ same result as ours (see "Depth law").
   Vital modulates in normalised (knob) space and converts once at the destination, and so does our generic path.
   The fix is to send these three through `to_norm`/`from_norm` (or through `mod_dest`).
 - Destinations that are switches (`dest_kind` 2) flip at the middle of the knob. Example: LFO INVERT at
-  modulation.rs:1286. Present.
+  modulation.rs:1290. Present.
 
 ### Depth law, polarity and summing
 
