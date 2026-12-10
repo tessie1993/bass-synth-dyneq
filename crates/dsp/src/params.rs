@@ -112,7 +112,8 @@ impl Params {
     /// Every held param at its default.
     pub fn new() -> Self {
         Params {
-            values: CONTROLLERS.map(|id| meta(id).map_or(0.0, |m| m.default)),
+            // The table takes its defaults from a fresh engine, so the controllers rest at 0 here.
+            values: [0.0; CONTROLLERS.len()],
             bpm: 128.0,
             master_gain: DEFAULT_MASTER_GAIN,
             mono_mode: true,
