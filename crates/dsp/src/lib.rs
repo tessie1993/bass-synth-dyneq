@@ -2087,6 +2087,7 @@ impl BassSynthEngine {
             self.swap_arp_rack(k, true);
         }
         self.render_block(out_l, out_r);
+        self.eq.analyzer.note_pitch_hz = self.voices.iter().any(|v| v.active).then_some(self.last_pitch_hz);
         if let Some(k) = slot {
             self.swap_arp_rack(k, false);
         }
@@ -5057,6 +5058,45 @@ impl BassSynthEngine {
     ///   slot), arp note, clip position, clip note
     /// - [832, 859): oscillator playheads, then 8 grain positions per oscillator; -1 when idle
     /// - [864, 903): sidechain gain dB, key level dB and cycle position per FX module; 903 unused
+    /// Dynamic EQ action `action`: 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES (each a no-op unless
+    /// `DynamicEq::auto_eq_ready`), 3 = toggle analyse source, 4 = toggle analyse target, 5 = swap source and
+    /// target, 6 = reset analysis, 7 = swap band gains, 8 = invert band gains, 9 = reset bands,
+    /// 10..=14 = load source profile 0..=4. The automatic equalizer keeps the band sidechain keys it sets.
+    pub fn eq_action(&mut self, action: u32) {
+        use sidechain::{SC_EQ_SRC, SC_ID_BASE};
+        for b in 0..NUM_EQ_BANDS {
+            self.eq.sc_src[b] = self.fx.sc.base[SC_EQ_SRC + b] as u8;
+        }
+        match action {
+            0..=2 => {
+                if self.eq.trigger_auto_eq(action as u8) {
+                    for b in 0..NUM_EQ_BANDS {
+                        let k = self.eq.sc_src[b] as f32;
+                        if self.fx.sc.base[SC_EQ_SRC + b] != k {
+                            self.fx.sc.set(SC_ID_BASE + (SC_EQ_SRC + b) as u32, k);
+                        }
+                    }
+                }
+            }
+            3 => {
+                let next = !self.eq.analyzer.analyzing_source;
+                self.eq.analyzer.start_analyze_source(next);
+            }
+            4 => {
+                let next = !self.eq.analyzer.analyzing_target;
+                self.eq.analyzer.start_analyze_target(next);
+            }
+            5 => self.eq.analyzer.swap_source_and_target(),
+            6 => self.eq.analyzer.reset_analysis(),
+            7 => self.eq.swap_all_gains(),
+            8 => self.eq.invert_all_gains(),
+            9 => self.eq.reset_bands(),
+            10..=14 => self.eq.analyzer.load_source_profile((action - 10) as u8),
+            _ => {}
+        }
+        self.eq.refresh_eq_curves();
+    }
+
     pub fn write_telemetry(&self, dst: &mut [f32]) {
         use telemetry as t;
         if dst.len() < TELEMETRY_LEN {
@@ -5105,6 +5145,8 @@ impl BassSynthEngine {
         dst[t::SOURCE_HAS_DATA] = flag(self.eq.analyzer.source_has_data);
         dst[t::TARGET_HAS_DATA] = flag(self.eq.analyzer.target_has_data);
         dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
+        dst[t::EQUALIZE_READY] = flag(self.eq.auto_eq_ready(dynamic_eq::AUTO_EQUALIZE));
+        dst[t::SEPARATE_READY] = flag(self.eq.auto_eq_ready(dynamic_eq::AUTO_SEPARATE));
         if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
             for (o, st) in v.oscs.iter().enumerate() {
                 dst[OSC_TELE_BASE + o] = st.playhead;
@@ -5213,6 +5255,61 @@ mod tests {
                 "Resonance notches should cut dynamically"
             );
         }
+    }
+
+    fn eng_with_source_and_target() -> BassSynthEngine {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.note_on(33, 1.0);
+        eng.eq.analyzer.start_analyze_target(true);
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        for _ in 0..24 {
+            eng.process_block(&mut l, &mut r);
+        }
+        eng.eq.analyzer.start_analyze_target(false);
+        eng.eq_action(10);
+        eng
+    }
+
+    #[test]
+    fn separate_without_a_sidechain_key_is_not_ready_and_changes_nothing() {
+        let mut eng = eng_with_source_and_target();
+        let mut tel = vec![0.0; TELEMETRY_LEN];
+        eng.write_telemetry(&mut tel);
+        assert_eq!(tel[telemetry::EQUALIZE_READY], 1.0);
+        assert_eq!(tel[telemetry::SEPARATE_READY], 0.0);
+        let before = format!("{:?}", eng.eq.params.bands);
+        eng.eq_action(dynamic_eq::AUTO_SEPARATE as u32);
+        assert_eq!(format!("{:?}", eng.eq.params.bands), before);
+    }
+
+    #[test]
+    fn separate_keys_every_band_it_writes_to_the_competing_source() {
+        use sidechain::{SC_EQ_SRC, SC_ID_BASE};
+        let mut eng = eng_with_source_and_target();
+        eng.fx.sc.set(SC_ID_BASE + (SC_EQ_SRC + NUM_EQ_BANDS - 1) as u32, 3.0);
+        let mut tel = vec![0.0; TELEMETRY_LEN];
+        eng.write_telemetry(&mut tel);
+        assert_eq!(tel[telemetry::SEPARATE_READY], 1.0);
+        eng.eq_action(dynamic_eq::AUTO_SEPARATE as u32);
+        let written: Vec<usize> = (0..NUM_EQ_BANDS).filter(|&b| eng.eq.params.bands[b].enabled).collect();
+        assert!(!written.is_empty());
+        for b in written {
+            assert_eq!(eng.fx.sc.base[SC_EQ_SRC + b], 3.0, "band {b}");
+            assert_eq!(eng.eq.params.bands[b].gain_db, 0.0, "band {b}");
+            assert!(eng.eq.params.bands[b].dynamics.dynamic_gain_db < 0.0, "band {b}");
+        }
+    }
+
+    #[test]
+    fn equalize_without_analysis_is_not_ready_and_changes_nothing() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        let mut tel = vec![0.0; TELEMETRY_LEN];
+        eng.write_telemetry(&mut tel);
+        assert_eq!(tel[telemetry::EQUALIZE_READY], 0.0);
+        let before = format!("{:?}", eng.eq.params.bands);
+        eng.eq_action(dynamic_eq::AUTO_EQUALIZE as u32);
+        assert_eq!(format!("{:?}", eng.eq.params.bands), before);
     }
 
     fn goertzel_power(buf: &[f32], freq_hz: f32, sample_rate: f32) -> f32 {

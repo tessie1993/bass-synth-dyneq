@@ -368,6 +368,15 @@ pub fn eq_q_handle_dist(q: f32) -> f32 {
     (EQ_Q_HANDLE_PX / q.max(0.1).sqrt()).clamp(14.0, 54.0)
 }
 
+/// Pixels of horizontal drag that move an EQ edge filter frequency by one octave.
+pub const EQ_EDGE_PX_PER_OCT: f32 = 48.0;
+
+/// Frequency of EQ edge filter param `m` dragged from `start_x` to `x` px, starting at `start_hz`: an octave per
+/// `EQ_EDGE_PX_PER_OCT`, right is higher, clamped to the param range.
+pub fn eq_edge_freq_drag(m: &ParamMeta, start_hz: f32, start_x: f32, x: f32) -> f32 {
+    (start_hz * 2f32.powf((x - start_x) / EQ_EDGE_PX_PER_OCT)).clamp(m.min, m.max)
+}
+
 pub const HARMONIC_BINS: usize = 32;
 
 /// Harmonic editor fill shapes, in button order.
@@ -599,6 +608,19 @@ mod tests {
         assert_eq!(eq_q_from_drag(-50.0), 16.0);
         assert!(near(eq_q_from_drag(9.5), 16.0, 1e-4));
         assert_eq!(eq_q_from_drag(500.0), 0.1);
+    }
+
+    #[test]
+    fn eq_edge_drag_moves_an_octave_per_48_px_within_the_param_range() {
+        let hp = crate::param_meta::meta(413).unwrap();
+        let lp = crate::param_meta::meta(416).unwrap();
+        assert!(near(eq_edge_freq_drag(hp, 100.0, 10.0, 58.0), 200.0, 1e-3));
+        assert!(near(eq_edge_freq_drag(hp, 100.0, 10.0, -14.0), 50.0, 1e-3));
+        assert!(near(eq_edge_freq_drag(lp, 1000.0, 0.0, 24.0), 1414.2136, 1e-2));
+        assert_eq!(eq_edge_freq_drag(hp, 100.0, 0.0, -1000.0), 16.0);
+        assert_eq!(eq_edge_freq_drag(hp, 100.0, 0.0, 1000.0), 2000.0);
+        assert_eq!(eq_edge_freq_drag(lp, 1000.0, 0.0, -1000.0), 200.0);
+        assert_eq!(eq_edge_freq_drag(lp, 1000.0, 0.0, 1000.0), 20_000.0);
     }
 
     #[test]

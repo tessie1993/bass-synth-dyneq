@@ -79,7 +79,8 @@ impl BandHarmonics {
         p.depth.abs() > 1e-3 && p.max_count > 0 && p.grid_mask != 0
     }
 
-    /// Recompute harmonic frequencies and biquad coefficients for the current control block.
+    /// Recompute harmonic frequencies and biquad coefficients for the current control block: detectors run at
+    /// `sample_rate`, the filters at `filter_rate` (twice it when oversampled).
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -91,6 +92,7 @@ impl BandHarmonics {
         harm_p: &HarmonicsParams,
         dyn_p: &BandDynamicsParams,
         sample_rate: f32,
+        filter_rate: f32,
     ) {
         let nyq = sample_rate * 0.45;
         let depth_abs = harm_p.depth.abs().clamp(0.0, 1.0);
@@ -153,9 +155,9 @@ impl BandHarmonics {
             };
 
             self.freqs[i] = freq;
-            self.static_coeffs[i] = design_biquad(EqFilterType::Peak, freq, harm_q, static_gain, sample_rate);
+            self.static_coeffs[i] = design_biquad(EqFilterType::Peak, freq, harm_q, static_gain, filter_rate);
             self.static_active[i] = static_gain.abs() > 1e-3;
-            self.coeffs[i] = design_biquad(EqFilterType::Peak, freq, harm_q, total_gain, sample_rate);
+            self.coeffs[i] = design_biquad(EqFilterType::Peak, freq, harm_q, total_gain, filter_rate);
             self.filter_active[i] = total_gain.abs() > 1e-3;
         }
     }
@@ -173,6 +175,7 @@ impl BandHarmonics {
         analog_amt: f32,
         do_l: bool,
         do_r: bool,
+        detect: bool,
         sample_rate: f32,
     ) -> (f32, f32) {
         if !Self::is_active(harm_p) {
@@ -182,7 +185,7 @@ impl BandHarmonics {
             if !self.slot_enabled[i] {
                 continue;
             }
-            if !harm_p.dynamics_by_fundamental && dyn_p.enabled && dyn_p.dynamic_gain_db.abs() > 1e-4 {
+            if detect && !harm_p.dynamics_by_fundamental && dyn_p.enabled && dyn_p.dynamic_gain_db.abs() > 1e-4 {
                 let _ = self.detectors[i].process_sample(det_l, det_r, dyn_p, sample_rate);
             }
             if !self.filter_active[i] {

@@ -93,11 +93,23 @@ impl Default for BandDynamicsParams {
 
 const DET_DELAY_BUF: usize = 2560; // >50ms @ 48kHz
 
+/// Logarithmic shape: the full Dynamic Gain is reached this far above the threshold, whatever the threshold,
+/// so equal level steps give equal gain steps across the whole range.
+pub const TRANSFER_RANGE_DB: f32 = 24.0;
+/// Auto (opto) attack.
+pub const OPTO_ATTACK_MS: f32 = 10.0;
+/// Auto (opto) release after a short burst, and after the band has worked for a long time.
+pub const OPTO_RELEASE_FAST_MS: f32 = 60.0;
+pub const OPTO_RELEASE_SLOW_MS: f32 = 1200.0;
+/// The opto memory charges while the detector is over the threshold and discharges below it.
+pub const OPTO_CHARGE_MS: f32 = 1500.0;
+pub const OPTO_DISCHARGE_MS: f32 = 4000.0;
+
 /// Block-constant gain-map terms of [`GainMapCoeffs::map`], cached on the control tick.
 #[derive(Clone, Copy, Debug, Default)]
 struct GainMapCoeffs {
     threshold_db: f32,
-    span: f32,
+    /// Linear and Squared run in amplitude from the threshold to `threshold + span`, span = max(-threshold, 12):
     /// `db_to_lin(threshold_db * p)` and `db_to_lin((threshold_db + span) * p)` for p = 1 and p = 0.5.
     thr_lin: f32,
     top_lin: f32,
@@ -110,7 +122,6 @@ impl GainMapCoeffs {
         let span = (-threshold_db).max(12.0);
         Self {
             threshold_db,
-            span,
             thr_lin: db_to_lin(threshold_db),
             top_lin: db_to_lin(threshold_db + span),
             thr_sq: db_to_lin(threshold_db * 0.5),
@@ -124,15 +135,13 @@ impl GainMapCoeffs {
         if over_db <= 0.0 {
             return 0.0;
         }
-        // Span from threshold up to 0 dBFS (at least 12 dB range for responsive behavior)
-        let norm = (over_db / self.span).clamp(0.0, 1.0);
         let response = match shape {
             // Linear in amplitude -> gentler near threshold, steeper near the top
             TransferShape::Linear => self.amp(level_db, 1.0, self.thr_lin, self.top_lin),
             // Squared (default compromise between linear & logarithmic)
             TransferShape::Squared => self.amp(level_db, 0.5, self.thr_sq, self.top_sq),
-            // Logarithmic (dB-linear, strongest & most physical response)
-            TransferShape::Logarithmic => norm,
+            // Logarithmic: dB-linear at a slope that does not depend on the threshold
+            TransferShape::Logarithmic => (over_db / TRANSFER_RANGE_DB).min(1.0),
         };
         dynamic_gain_db * response
     }
@@ -193,8 +202,8 @@ struct FollowCoeffs {
     /// Manual release coefficient; unused when `auto_release`.
     rel_c: f32,
     auto_release: bool,
-    /// Auto Opto release coefficient at its 45 ms floor (envelope >= 0.5).
-    rel_auto_floor_c: f32,
+    opto_charge_c: f32,
+    opto_discharge_c: f32,
     level_gain: f32,
     tr_f_att: f32,
     tr_f_rel: f32,
@@ -215,7 +224,11 @@ impl FollowCoeffs {
         self.key = FollowKey::of(p, sample_rate);
         self.rms_c = ms_to_coeff(p.rms_ms, sample_rate);
         self.hold_samps = p.peak_hold_ms * 0.001 * sample_rate;
-        let att_ms = if p.attack_ms <= 0.05 { 10.0 } else { p.attack_ms };
+        let att_ms = if p.attack_ms <= 0.05 {
+            OPTO_ATTACK_MS
+        } else {
+            p.attack_ms
+        };
         self.att_c = ms_to_coeff(att_ms, sample_rate);
         self.auto_release = p.release_ms <= 0.05;
         self.rel_c = if self.auto_release {
@@ -223,7 +236,8 @@ impl FollowCoeffs {
         } else {
             ms_to_coeff(p.release_ms, sample_rate)
         };
-        self.rel_auto_floor_c = ms_to_coeff(45.0, sample_rate);
+        self.opto_charge_c = ms_to_coeff(OPTO_CHARGE_MS, sample_rate);
+        self.opto_discharge_c = ms_to_coeff(OPTO_DISCHARGE_MS, sample_rate);
         self.level_gain = db_to_lin(p.level_gain_db);
         self.tr_f_att = ms_to_coeff(1.2, sample_rate);
         self.tr_f_rel = ms_to_coeff(18.0, sample_rate);
@@ -250,6 +264,8 @@ pub struct BandDetector {
     // Envelope follower (level)
     env_l: f32,
     env_r: f32,
+    /// Auto (opto) memory, 0..1: how long the band has been working.
+    opto: f32,
     // Peak hold timers & held values
     hold_l: f32,
     hold_r: f32,
@@ -288,6 +304,7 @@ impl BandDetector {
             rms_sq_r: 0.0,
             env_l: 0.0,
             env_r: 0.0,
+            opto: 0.0,
             hold_l: 0.0,
             hold_r: 0.0,
             hold_cnt_l: 0.0,
@@ -316,6 +333,7 @@ impl BandDetector {
         self.rms_sq_r = 0.0;
         self.env_l = 0.0;
         self.env_r = 0.0;
+        self.opto = 0.0;
         self.hold_l = 0.0;
         self.hold_r = 0.0;
         self.hold_cnt_l = 0.0;
@@ -480,17 +498,19 @@ impl BandDetector {
             (rect_l, rect_r)
         };
 
-        // Attack & Release envelope follower (Auto = program-dependent Opto emulation!)
+        // Attack & Release envelope follower. Auto = opto: the release lengthens with how long the input
+        // has been over the threshold, from OPTO_RELEASE_FAST_MS after a burst to OPTO_RELEASE_SLOW_MS.
         let att_c = c.att_c;
         let rel_c = if c.auto_release {
-            // Opto release: fast initial drop, smooth slower tail as level decays.
-            // Envelope above 0.5 always lands on the 45 ms floor, which is cached.
-            let env2 = (self.env_l.max(self.env_r) * 2.0).clamp(0.0, 1.0);
-            if env2 >= 1.0 {
-                c.rel_auto_floor_c
+            let working = held_l.max(held_r) * c.level_gain > c.gain_map.thr_lin;
+            let (goal, k) = if working {
+                (1.0, c.opto_charge_c)
             } else {
-                ms_to_coeff(45.0 + 180.0 * (1.0 - env2), sample_rate)
-            }
+                (0.0, c.opto_discharge_c)
+            };
+            self.opto = flush_denormal(goal + k * (self.opto - goal));
+            let ms = OPTO_RELEASE_FAST_MS + (OPTO_RELEASE_SLOW_MS - OPTO_RELEASE_FAST_MS) * self.opto;
+            ms_to_coeff(ms, sample_rate)
         } else {
             c.rel_c
         };
