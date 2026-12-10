@@ -2455,7 +2455,7 @@ input {
     min-height: 0;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr);
-    grid-template-areas: "voicing unison master" "tuning unison side";
+    grid-template-areas: "voicing unison master" "voicing unison tuning";
     gap: 4px;
     padding: 4px;
   }
