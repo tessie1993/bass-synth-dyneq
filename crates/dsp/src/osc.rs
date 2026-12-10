@@ -1365,7 +1365,7 @@ pub struct OscState {
     grain_timer: f32,
     /// Samples until each unison voice's spawn of the current period (spawn patterns); negative: none due.
     grain_pending: [f32; MAX_UNISON],
-    spec_tab: [[[f32; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
+    spec_tab: Box<[[[f32; spectral::SPEC_TAB + 1]; 2]]>,
     spec_tick: u32,
     spec_fresh: bool,
     /// Frame weighting between stepped (0) and smooth (1), moving to the oscillator's WT POS
@@ -1442,7 +1442,7 @@ impl OscState {
             grains: [Grain::default(); MAX_GRAINS],
             grain_timer: 0.0,
             grain_pending: [-1.0; MAX_UNISON],
-            spec_tab: [[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
+            spec_tab: vec![[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON].into_boxed_slice(),
             spec_tick: 0,
             spec_fresh: true,
             wt_smooth: f32::NAN,
