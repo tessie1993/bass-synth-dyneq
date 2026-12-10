@@ -34,6 +34,7 @@ use bass_synth_dsp::BassSynthEngine;
 
 mod capture;
 mod eq_areas;
+mod eq_view;
 mod matrix;
 mod mod_assign;
 mod notices;

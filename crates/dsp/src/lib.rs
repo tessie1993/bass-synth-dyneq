@@ -16,6 +16,7 @@ pub mod factory_arps;
 pub mod factory_clips;
 pub mod dynamic_eq;
 pub mod envelope;
+pub mod eq_view;
 #[rustfmt::skip]
 pub mod factory_filter;
 #[rustfmt::skip]
