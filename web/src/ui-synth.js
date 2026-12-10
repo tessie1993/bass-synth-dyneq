@@ -179,10 +179,24 @@ export function mountSynthUi(container, host) {
     paramControls.get(id).push(fn);
   }
 
-  function makeSelect(id, optionsList, extraClass) {
+  // groups: optional [{ label, types: [{ id, name }] }] in menu order; the option values are then the ids.
+  function makeSelect(id, optionsList, extraClass, groups) {
     const sel = document.createElement('select');
     sel.className = 's2-select' + (extraClass ? ' ' + extraClass : '');
-    for (let i = 0; i < optionsList.length; i++) {
+    if (groups) {
+      groups.forEach((grp) => {
+        const og = document.createElement('optgroup');
+        og.label = grp.label;
+        grp.types.forEach((t) => {
+          const opt = document.createElement('option');
+          opt.value = String(t.id);
+          opt.textContent = t.name;
+          og.appendChild(opt);
+        });
+        sel.appendChild(og);
+      });
+    }
+    for (let i = 0; !groups && i < optionsList.length; i++) {
       const opt = document.createElement('option');
       opt.value = String(i);
       opt.textContent = optionsList[i];
