@@ -6,3 +6,17 @@
 - The word "engine" never names anything in JS: no JS file, class, function, variable or property. The JS side is the web shell; the object that talks to the audio worklet is `WebAudioHost` (web/src/web-audio.js).
 - scripts/check_shell_logic.mjs fails CI on new logic in web/src. Do not add entries to its baseline.
 - No third-party product names in code or UI. No test is removed, skipped, ignored or loosened.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on tessie1993/bass-synth-dyneq. See `.claude/docs/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `.claude/docs/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` at the root and ADRs in `.claude/docs/adr/`, created only when a term or decision is settled. See `.claude/docs/domain.md`.
