@@ -132,6 +132,16 @@ pub unsafe extern "C" fn env_bpm_switch(ptr: *mut WasmHost, env: u32, on: u32) -
     pairs.len()
 }
 
+/// Matrix destination a panel knob shows its ring for and takes drops on; 0 if the knob is none.
+#[no_mangle]
+pub extern "C" fn env_knob_mod_dest(env: u32, field: u32) -> u32 {
+    if (env as usize) < NUM_ENVS {
+        envelope::knob_mod_dest(env as usize, field).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 /// Knob position the engine runs at with matrix offset `offset` (knob fraction) on the knob: the mod ring.
 #[no_mangle]
 pub unsafe extern "C" fn env_knob_mod_pos(ptr: *mut WasmHost, env: u32, field: u32, offset: f32) -> f32 {

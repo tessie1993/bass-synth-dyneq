@@ -50,6 +50,7 @@ import {
   modRowStride,
   oscParam,
   envParam,
+  envKnobModDest,
   matrixParam,
   matrixSlotOf,
   TELE,
@@ -2099,8 +2100,8 @@ export function mountSynthUi(container, host) {
     envKnobs.push(() => k.setValue(dragPos == null ? host.envKnobGet(e, f) : dragPos));
     // Asked now so the first drag already knows which param the knob writes
     host.envKnobParam(e, f);
-    const id = envParam(e, f);
-    if (f < 6) {
+    const id = envKnobModDest(e, f);
+    if (id) {
       // Ring offsets are knob fractions of the param; the Rust engine places them on this knob (BPM note values too)
       registerModKnob(id, {
         el: k.el,

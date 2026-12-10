@@ -437,6 +437,30 @@ fn a_voice_steal_at_full_polyphony_does_not_click() {
     }
 }
 
+/// MONO with Voice Steal Retrigger on ENV 1: a retrigger under a held note restarts the amp from START
+/// while the sound it replaces fades out, as a stolen poly voice does. Nothing in the 10 ms after it
+/// moves faster than the held sine.
+#[test]
+fn a_mono_retrigger_from_start_does_not_click() {
+    use crate::envelope::{extra_id, X_STEAL};
+    for k in 0..8 {
+        let mut e = engine(&SINE_A);
+        for (id, v) in [(2, 1.0), (200, 50.0), (extra_id(0, X_STEAL), 1.0)] {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        let (held, _) = run(&mut e, 9600 + 91 * k, BLOCK);
+        let tone = max_step(&held[4800..]);
+        assert!(peak(&held[4800..]) > 0.05, "trial {k}: the sine sounds");
+        e.note_on(45, 1.0);
+        let (after, _) = run(&mut e, (0.010 * SR) as usize, BLOCK);
+        let step = max_step(&across(&held, &after));
+        assert!(step <= tone, "trial {k}: retrigger steps {step}, held sine {tone}");
+        let lvl = e.voices[0].envs[0].value;
+        assert!(lvl < 0.5, "trial {k}: ENV 1 restarted from START, at {lvl}");
+    }
+}
+
 #[test]
 fn a_preset_switch_under_a_held_note_does_not_click() {
     for k in 0..8 {
