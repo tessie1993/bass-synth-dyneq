@@ -2,23 +2,97 @@ name: ci
 
 on:
   push:
+  pull_request:
+    types: [opened, ready_for_review, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && 'pr' || 'push' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      check_js: ${{ steps.flags.outputs.check_js }}
+      check_rust: ${{ steps.flags.outputs.check_rust }}
+      test: ${{ steps.flags.outputs.test }}
+      site: ${{ steps.flags.outputs.site }}
+      wasm_named: ${{ steps.flags.outputs.wasm_named }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: flags
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          rust=true web=true ci=true
+          if [ "$REF" != refs/heads/main ]; then
+            case "$EVENT" in
+              pull_request) base="$PR_BASE" ;;
+              push) base="$BEFORE" ;;
+              *) base="" ;;
+            esac
+            case "$base" in
+              ""|0000000000000000000000000000000000000000) base="" ;;
+              *) git cat-file -e "$base^{commit}" 2>/dev/null || base="" ;;
+            esac
+            [ -n "$base" ] || base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+            if [ -n "$base" ] && git diff --name-only "$base" HEAD > changed.txt; then
+              cat changed.txt
+              rust=false web=false ci=false
+              grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain|\.config/|\.github/test-shards\.txt$)' changed.txt && rust=true
+              grep -qE '^(web/|scripts/|docs/|package[^/]*\.json$)' changed.txt && web=true
+              grep -qE '^\.github/' changed.txt && ci=true
+            else
+              echo "diff not available, running everything"
+            fi
+          fi
+          gate() { if [ "$1" = true ] && { [ "$2" = true ] || [ "$3" = true ] || [ "$4" = true ]; }; then echo true; else echo false; fi; }
+          site=false
+          if [ "$EVENT" = pull_request ]; then
+            [ "$PR_DRAFT" = false ] && site=true
+          elif [ "$EVENT" = workflow_dispatch ] || [ "$REF" = refs/heads/main ]; then
+            site=true
+          fi
+          checks=true
+          [ "$EVENT" = pull_request ] && checks=false
+          {
+            echo "check_js=$(gate $checks $web $ci false)"
+            echo "check_rust=$(gate $checks $rust $ci false)"
+            echo "test=$(gate $checks $rust $ci false)"
+            echo "site=$(gate $site $rust $web $ci)"
+            echo "wasm_named=$(gate $site $rust $ci false)"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  check-js:
+    needs: changes
+    if: needs.changes.outputs.check_js == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: node scripts/check_js.mjs
-      - run: node scripts/check_shell_logic.mjs
+      - if: always()
+        run: node scripts/check_shell_logic.mjs
+
+  check-rust:
+    needs: changes
+    if: needs.changes.outputs.check_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -30,7 +104,8 @@ jobs:
         run: cargo fmt --all -- --check
 
   test-build:
-    needs: check
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -49,7 +124,8 @@ jobs:
           retention-days: 1
 
   test:
-    needs: test-build
+    needs: [changes, test-build]
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -92,8 +168,10 @@ jobs:
             echo "ci-only run: shard 1 runs the named tests"
           fi
 
+
   build:
-    needs: check
+    needs: [changes, check-js, check-rust]
+    if: always() && !failure() && !cancelled() && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -107,6 +185,23 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs
+          path: docs
+          retention-days: 1
+
+  wasm-named:
+    needs: changes
+    if: needs.changes.outputs.wasm_named == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - name: Wasm with function names, for profiling
         run: |
           CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --target wasm32-unknown-unknown -p bass-synth-wasm
@@ -119,21 +214,25 @@ jobs:
 
   boot:
     needs: build
+    if: always() && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
         with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - run: python3 scripts/build_bundle.py --rebuild-wasm
+          name: docs
+          path: docs
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.65.2-${{ runner.os }}
       - run: npm install --no-save --no-package-lock playwright@1.65.2
       - run: npx playwright install --with-deps chromium
       - run: node scripts/boot_test.mjs docs
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: always() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
