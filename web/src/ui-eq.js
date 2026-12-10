@@ -3510,6 +3510,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     resizeObserver.observe(canvasWrap);
   }
 
+  let eqTick = -1;
   const renderFrame = (telemetry) => {
     const tel = telemetry || host.getTelemetry?.();
     if (!tel || tel.length < TELE.len) return;
@@ -3519,6 +3520,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     if (sonogramOn && host.getParam(PID.analyzerPaused) < 0.5) {
       pushSonogramColumn(tel);
     }
+    // Without a new telemetry message the meters, readouts and graph would draw the same again
+    const tick = host.telemetryTicks();
+    if (tick === eqTick && !sonogramOn) return;
+    eqTick = tick;
 
     // Update right-hand meters
     const dbToPct = (db) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));

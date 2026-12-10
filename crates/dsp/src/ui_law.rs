@@ -474,10 +474,33 @@ pub fn start_action(audio_running: bool, playing: bool) -> StartAction {
     }
 }
 
+/// Cells of the header output meter: the shell's meter bitmap is one px per cell.
+pub const METER_CELLS: u32 = 100;
+
+/// Lit cells of the output meter for the left and right output peaks (linear, 1 = full scale; NaN reads as 0).
+pub fn meter_cells(l: f32, r: f32) -> u32 {
+    let peak = l.abs().max(r.abs());
+    if peak.is_nan() || peak <= 0.0 {
+        return 0;
+    }
+    (peak.min(1.0) * METER_CELLS as f32).round() as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::param_meta::meta;
+
+    #[test]
+    fn the_output_meter_lights_the_louder_side_in_whole_cells() {
+        assert_eq!(meter_cells(0.0, 0.0), 0);
+        assert_eq!(meter_cells(0.5, -0.25), 50);
+        assert_eq!(meter_cells(0.1, -0.734), 73);
+        assert_eq!(meter_cells(-2.0, 0.0), METER_CELLS);
+        assert_eq!(meter_cells(f32::NAN, 0.3), 30);
+        assert_eq!(meter_cells(f32::NAN, f32::NAN), 0);
+        assert_eq!(meter_cells(0.004, 0.0), 0);
+    }
 
     fn near(a: f32, b: f32, tol: f32) -> bool {
         (a - b).abs() <= tol.max(b.abs() * 1e-5)

@@ -13,6 +13,10 @@ const START_DEG: f64 = 135.0;
 const SWEEP_DEG: f64 = 270.0;
 const POINTER_IN: f64 = 6.0;
 const POINTER_OUT: f64 = 16.5;
+const DOT_R: f64 = 2.5;
+/// Side in px of the bitmap the shell draws the live modulation dot on, laid over the view box: the dot moves every
+/// frame, and a canvas redraw skips the page repaint an SVG attribute change costs.
+pub const DOT_CANVAS_PX: f64 = 180.0;
 /// A press held this long without moving opens the control menu.
 pub const HOLD_MS: u32 = 520;
 /// A second press within this time resets the value.
@@ -110,6 +114,8 @@ pub struct KnobView {
     pub ring: String,
     pub pointer: [String; 4],
     pub dot: Option<[String; 2]>,
+    /// The live modulation dot on the `DOT_CANVAS_PX` bitmap: centre x, y and radius in its px.
+    pub dot_px: Option<[f64; 3]>,
     pub text: String,
     pub off: bool,
     pub neg: bool,
@@ -386,6 +392,8 @@ impl Knob {
             if m.cur.is_finite() {
                 let (x, y) = polar(MOD_R, at(m.cur));
                 v.dot = Some([fixed2(x), fixed2(y)]);
+                let k = DOT_CANVAS_PX / VIEW_BOX;
+                v.dot_px = Some([x * k, y * k, DOT_R * k]);
             }
             v.off = m.active == 0.0;
             v.neg = !m.neg.is_nan() && m.neg != 0.0;
@@ -567,6 +575,7 @@ mod tests {
         assert_eq!(v.other, "");
         assert_eq!(v.ring, "M 30.00 2.50 A 27.5 27.5 0 0 1 55.41 19.48");
         assert_eq!(v.dot, None);
+        assert_eq!(v.dot_px, None);
         assert!(!v.off && !v.neg);
         let m = ModRange {
             sel: 0.0,
@@ -580,6 +589,11 @@ mod tests {
         assert_eq!(v.ring, "");
         assert_eq!(v.other, "M 4.59 19.48 A 27.5 27.5 0 0 1 30.00 2.50");
         assert_eq!(v.dot, Some(["30.00".to_string(), "2.50".to_string()]));
+        let d = v.dot_px.unwrap();
+        assert!(
+            (d[0] - 90.0).abs() < 1e-9 && (d[1] - 7.5).abs() < 1e-9 && d[2] == 7.5,
+            "{d:?}"
+        );
         assert!(v.off && v.neg);
         assert!(k.set_mod(None));
         assert_eq!(k.view().ring, "");

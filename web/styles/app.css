@@ -335,6 +335,7 @@ input {
 }
 
 .master-meter {
+  position: relative;
   width: 56px;
   height: 10px;
   background: var(--ng-surface-0);
@@ -343,13 +344,20 @@ input {
   overflow: hidden;
 }
 
+/* the gradient stays put; a canvas covers its unlit cells, so the level moves without a page repaint */
 .master-meter-fill {
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, var(--ng-leaf) 0%, var(--ng-gold) 75%, var(--ng-alert) 100%);
-  transform: scaleX(0);
-  transform-origin: 0 50%;
-  will-change: transform;
+}
+
+.master-meter-mask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  color: var(--ng-surface-0);
 }
 
 .main-workspace {
@@ -3426,7 +3434,7 @@ body.s2-dragging-mod, body.s2-dragging-mod * { -webkit-user-select: none; user-s
 .knob-mod-ring-other { stroke: var(--mod-off); stroke-width: 1.5; filter: none; opacity: 0.75; }
 .knob-widget.is-mod-off .knob-mod-ring:not(.knob-mod-ring-other) { stroke: var(--mod-off); filter: none; }
 .knob-widget.is-mod-neg .knob-mod-ring:not(.knob-mod-ring-other) { stroke-dasharray: 3 2; }
-.knob-mod-dot { fill: var(--text-primary); }
+.knob-mod-dot { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--text-primary); }
 
 /* Depth handle at the top left of a modulated knob; 44 px to a finger */
 .knob-widget.has-mod-handle { position: relative; }
@@ -4398,6 +4406,10 @@ body {
   box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(196, 186, 246, 0.07), 0 1px 0 1px rgba(255, 255, 255, 0.05);
 }
 
+.app-shell .master-meter-mask {
+  color: var(--plot-well);
+}
+
 .app-shell .s2-wt-badge {
   background: rgba(8, 5, 18, 0.78);
   border: 1px solid rgba(196, 186, 246, 0.16);
@@ -4465,7 +4477,7 @@ body {
 }
 
 .knob-mod-dot {
-  fill: var(--ng-gold-hi);
+  color: var(--ng-gold-hi);
 }
 
 .app-shell .s2-mod-count,

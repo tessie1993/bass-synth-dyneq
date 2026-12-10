@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, TELE } from './web-audio.js';
+import { PARAM_ID, TELE, meterCellCount, meterCells } from './web-audio.js';
 import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -169,7 +169,11 @@ function bootstrapBassSynthApp() {
   meterWrap.title = 'Stereo Output Peak';
   const meterFill = document.createElement('div');
   meterFill.className = 'master-meter-fill';
-  meterWrap.appendChild(meterFill);
+  meterFill.hidden = true;
+  const meterMask = document.createElement('canvas');
+  meterMask.className = 'master-meter-mask';
+  meterMask.height = 1;
+  meterWrap.append(meterFill, meterMask);
 
   mainWrap.appendChild(mainLbl);
   mainWrap.appendChild(mainSlider);
@@ -854,7 +858,8 @@ function bootstrapBassSynthApp() {
       if (typeof ResizeObserver === 'function') new ResizeObserver(syncNavH).observe(groupBar);
       synthUi.onViewChange(currentView);
 
-      let meterLevel = '';
+      meterMask.width = meterCellCount();
+      let meterLevel = -1;
       const renderLoop = () => {
         rafId = requestAnimationFrame(renderLoop);
         if (document.hidden) return;
@@ -863,11 +868,14 @@ function bootstrapBassSynthApp() {
         if (eqUi && currentView !== 'synth') eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
         if (telemetry && telemetry.length > TELE.meterOutR) {
-          const peak = Math.max(Math.abs(telemetry[TELE.meterOutL] || 0), Math.abs(telemetry[TELE.meterOutR] || 0));
-          const level = Math.max(0, Math.min(1, peak)).toFixed(2);
+          const level = meterCells(telemetry[TELE.meterOutL], telemetry[TELE.meterOutR]);
           if (level !== meterLevel) {
             meterLevel = level;
-            meterFill.style.transform = `scaleX(${level})`;
+            const ctx = meterMask.getContext('2d');
+            ctx.clearRect(0, 0, meterMask.width, 1);
+            ctx.fillStyle = getComputedStyle(meterMask).color;
+            ctx.fillRect(level, 0, meterMask.width, 1);
+            meterFill.hidden = false;
           }
         }
       };

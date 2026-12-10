@@ -34,15 +34,13 @@
     "num 4": 1
   },
   "main.js": {
-    "Math.abs": 2,
     "Math.ceil": 1,
-    "Math.max": 4,
-    "Math.min": 2,
+    "Math.max": 2,
+    "Math.min": 1,
     "Math.round": 1,
     "num 10": 2,
     "num 100": 1,
-    "num 12000": 1,
-    "toFixed": 1
+    "num 12000": 1
   },
   "mod-assign.js": {
     "Math.abs": 6,

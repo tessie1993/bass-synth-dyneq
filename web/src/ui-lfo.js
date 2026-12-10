@@ -453,7 +453,15 @@ export function mountLfoPanel(kit) {
       });
     }
 
-    function drawMarkers(ctx, p, view, liveX) {
+    function drawLiveLine(ctx, p, liveX) {
+      const x = toPx(liveX, 0)[0];
+      ctx.beginPath();
+      ctx.moveTo(x, p.y);
+      ctx.lineTo(x, p.y + p.h);
+      stroke(ctx, uiTint(UI_THEME.ink, 0.55), 1);
+    }
+
+    function drawMarkers(ctx, p, view) {
       if (view.loopX >= 0) {
         const x = Math.round(toPx(view.loopX, 0)[0]) + 0.5;
         ctx.beginPath();
@@ -476,13 +484,6 @@ export function mountLfoPanel(kit) {
         ctx.fillStyle = UI_THEME.modHi;
         ctx.fill();
       }
-      if (liveX !== null) {
-        const x = toPx(liveX, 0)[0];
-        ctx.beginPath();
-        ctx.moveTo(x, p.y);
-        ctx.lineTo(x, p.y + p.h);
-        stroke(ctx, uiTint(UI_THEME.ink, 0.55), 1);
-      }
       if (gesture && gesture.rect) {
         const [a, b] = gesture.rect.map((q) => toPx(q.x, q.y));
         ctx.strokeStyle = UI_THEME.sigHi;
@@ -492,7 +493,10 @@ export function mountLfoPanel(kit) {
       }
     }
 
-    function draw() {
+    // The shape, grid and points are painted once into `base`; a telemetry frame copies it and adds the live parts
+    const base = document.createElement('canvas');
+    let baseView = null;
+    function draw(liveOnly) {
       const r = canvas.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) {
         painted = null;
@@ -509,40 +513,29 @@ export function mountLfoPanel(kit) {
       }
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const p = plot();
       const l = S.lfo;
       const view = viewOf(l, p.w);
       if (!view) return;
       const type = view.type;
 
-      uiPaintWell(ctx, cssW, cssH, 'mod');
-      if (type === 0) drawGrid(ctx, p, view);
-      ctx.beginPath();
-      ctx.moveTo(p.x, Math.round(p.y + p.h / 2) + 0.5);
-      ctx.lineTo(p.x + p.w, Math.round(p.y + p.h / 2) + 0.5);
-      ctx.moveTo(Math.round(p.x + p.w / 2) + 0.5, p.y);
-      ctx.lineTo(Math.round(p.x + p.w / 2) + 0.5, p.y + p.h);
-      stroke(ctx, uiTint(UI_THEME.ink, 0.14), 1);
+      if (!liveOnly || view !== baseView || base.width !== bw || base.height !== bh) {
+        base.width = bw;
+        base.height = bh;
+        const b = base.getContext('2d');
+        b.setTransform(dpr, 0, 0, dpr, 0, 0);
+        paintBase(b, p, view);
+        baseView = view;
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, bw, bh);
+      ctx.drawImage(base, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const liveX = telLfoX(S.telemetry, l);
       const liveY = telLfoY(S.telemetry, l);
       const live = Number.isFinite(liveX) && Number.isFinite(liveY);
-
-      if (type === 0) {
-        drawShape(ctx, p, view);
-        drawBusRanges(ctx, view);
-        drawPoints(ctx, view);
-        drawMarkers(ctx, p, view, live ? _lfoedClamp(liveX, 0, 1) : null);
-      } else if (type === 4) {
-        path(ctx, pairs(view.line));
-        uiBloom(ctx, UI_THEME.mod);
-        stroke(ctx, uiTint(UI_THEME.mod, 0.65), UI_THEME.trace);
-        uiBloomOff(ctx);
-      } else if (type === 1 || type === 2) {
-        path(ctx, pairs(view.line));
-        stroke(ctx, uiTint(UI_THEME.mod, 0.3), 1);
-      }
+      if (type === 0 && live) drawLiveLine(ctx, p, _lfoedClamp(liveX, 0, 1));
 
       // Rust's live tail (S&H: its held levels) and dot, in display units
       const trace = host.lfoTrace(l);
@@ -560,14 +553,41 @@ export function mountLfoPanel(kit) {
       }
     }
 
+    function paintBase(ctx, p, view) {
+      const type = view.type;
+      uiPaintWell(ctx, cssW, cssH, 'mod');
+      if (type === 0) drawGrid(ctx, p, view);
+      ctx.beginPath();
+      ctx.moveTo(p.x, Math.round(p.y + p.h / 2) + 0.5);
+      ctx.lineTo(p.x + p.w, Math.round(p.y + p.h / 2) + 0.5);
+      ctx.moveTo(Math.round(p.x + p.w / 2) + 0.5, p.y);
+      ctx.lineTo(Math.round(p.x + p.w / 2) + 0.5, p.y + p.h);
+      stroke(ctx, uiTint(UI_THEME.ink, 0.14), 1);
+
+      if (type === 0) {
+        drawShape(ctx, p, view);
+        drawBusRanges(ctx, view);
+        drawPoints(ctx, view);
+        drawMarkers(ctx, p, view);
+      } else if (type === 4) {
+        path(ctx, pairs(view.line));
+        uiBloom(ctx, UI_THEME.mod);
+        stroke(ctx, uiTint(UI_THEME.mod, 0.65), UI_THEME.trace);
+        uiBloomOff(ctx);
+      } else if (type === 1 || type === 2) {
+        path(ctx, pairs(view.line));
+        stroke(ctx, uiTint(UI_THEME.mod, 0.3), 1);
+      }
+    }
+
     const ed = { canvas, draw };
     editors.push(ed);
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => (painted = null)).observe(canvas);
     return ed;
   }
 
-  function drawAll() {
-    for (let i = 0; i < editors.length; i++) editors[i].draw();
+  function drawAll(liveOnly) {
+    for (let i = 0; i < editors.length; i++) editors[i].draw(liveOnly);
   }
 
   // --- shape presets: factory shapes come from the Rust engine, user shapes from localStorage ---
@@ -1332,7 +1352,7 @@ export function mountLfoPanel(kit) {
       syncShared();
       painted = null;
     }
-    if (card.offsetParent !== null) drawAll();
+    if (card.offsetParent !== null) drawAll(!!telemetry);
     else painted = null;
   }
 

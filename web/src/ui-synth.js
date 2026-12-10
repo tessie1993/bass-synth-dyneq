@@ -3327,8 +3327,12 @@ export function mountSynthUi(container, host) {
   });
   const scopeCanvas = fxRack.scopeCanvas;
 
+  let scopeTick = -1;
   const drawScope = (telemetry) => {
     if (scopeCanvas.offsetParent === null) return;
+    const tick = telemetry ? host.telemetryTicks() : -1;
+    if (tick >= 0 && tick === scopeTick) return;
+    scopeTick = tick;
     const ctx = scopeCanvas.getContext('2d');
     if (!ctx) return;
     const w = scopeCanvas.width;
