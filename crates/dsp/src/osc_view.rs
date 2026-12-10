@@ -8,8 +8,13 @@ use crate::osc_panel::{ms_id, osc_id, smp_id};
 use crate::param_meta::{from_norm, meta, to_norm};
 use crate::{BassSynthEngine, OSC_TELE_BASE, OSC_TELE_GRAINS, TELEMETRY_LEN};
 
+mod harm;
 mod wt;
-pub use wt::{frame_spectrum, spectrum_u, wt_draw_frames, WtView, SPEC_HARMONICS, WT_VIEWS};
+pub use harm::{
+    table_harmonics, HarmEdit, HarmOp, Row as HarmRow, HARM_BINS, HARM_FRAMES, HARM_FRAME_KINDS, HARM_MENU, HARM_OPS,
+    HARM_SAVE_LEN,
+};
+pub use wt::{frame_harmonics, frame_spectrum, spectrum_u, wt_draw_frames, WtView, SPEC_HARMONICS, WT_VIEWS};
 
 /// Floats per display item: shape, x0, y0, x1, y1, style, level.
 pub const ITEM_FLOATS: usize = 7;
@@ -50,8 +55,12 @@ pub enum Style {
     WtCurrent = 16,
     WtGrid = 17,
     WtPhase = 18,
+    /// Harmonic editor: level bars, phase bars, the cursor.
+    HarmLevel = 19,
+    HarmPhase = 20,
+    HarmCursor = 21,
 }
-pub const STYLES: [&str; 19] = [
+pub const STYLES: [&str; 22] = [
     "WAVE",
     "OUTSIDE",
     "MARKER",
@@ -71,6 +80,9 @@ pub const STYLES: [&str; 19] = [
     "WT_CURRENT",
     "WT_GRID",
     "WT_PHASE",
+    "HARM_LEVEL",
+    "HARM_PHASE",
+    "HARM_CURSOR",
 ];
 
 /// Pointer phases the shell forwards.

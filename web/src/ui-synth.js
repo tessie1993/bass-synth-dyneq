@@ -57,9 +57,10 @@ import {
   paramToNorm,
   paramFromNorm,
   paramReadout,
-  HARMONIC_SHAPES,
+  HARM_OP_NAMES,
+  HARM_FRAME_KINDS,
+  rustHarm,
   WT_MORPH_NAMES,
-  harmonicFill,
   oscPanelLayout,
   rustLayout,
   NOISE_COLOR_ID,
@@ -1464,15 +1465,11 @@ export function mountSynthUi(container, host) {
       openSheet({ title: `${oscLabels[o]} · IMPORT WAVETABLE`, content: menu });
     };
     impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
-    impBtn('FFT', 'Draw the harmonics of the user wavetable; from another table it starts from that table', async () => {
+    impBtn('FFT', 'Edit the harmonics of each frame of the user wavetable; from another table it starts from that table', async () => {
       const bank = host.getParam(pBank) | 0;
       if ((host.getParam(pMode) | 0) === 0 && bank !== 8) {
-        const last = host.getWavetableView(bank, 0).frames - 1;
-        const [a, b] = await Promise.all([host.getWavetableHarmonics(bank, 0, FFT_BINS), host.getWavetableHarmonics(bank, last, FFT_BINS)]);
-        if (a && b) {
-          harmA.set(a);
-          harmB.set(b);
-        }
+        const data = await host.getWavetableHarmImport(bank).catch(() => null);
+        if (data) rustHarm.import(data);
       }
       host.pushUndo();
       host.setParam(pMode, 0, false);
@@ -2464,105 +2461,119 @@ export function mountSynthUi(container, host) {
     doneBtn.focus();
   }
 
-  // --- FFT / HARMONIC WAVETABLE EDITOR ---
-  const FFT_BINS = 32;
+  // --- HARMONIC EDITOR OF THE USER WAVETABLE (the Rust side holds it: rustHarm) ---
+  rustHarm.reset(Date.now());
   const savedHarm = host.getUserWavetableHarmonics();
-  const harmA = new Float32Array(FFT_BINS);
-  const harmB = new Float32Array(FFT_BINS);
-  if (savedHarm) {
-    for (let i = 0; i < FFT_BINS; i++) {
-      harmA[i] = Number(savedHarm.a[i]) || 0;
-      harmB[i] = Number(savedHarm.b[i]) || 0;
-    }
-  } else {
-    harmA.set(harmonicFill(HARMONIC_SHAPES.indexOf('SAW'), 0));
-    harmB.set(harmonicFill(HARMONIC_SHAPES.indexOf('SQUARE'), 0));
-  }
-  if (savedHarm && host.supportsUserAudio()) host.setUserWavetableHarmonics(harmA, harmB);
+  const harmRestored = savedHarm ? (Array.isArray(savedHarm.doc) ? rustHarm.load(savedHarm.doc) : rustHarm.loadPair(savedHarm.a, savedHarm.b)) : false;
+  if (harmRestored && host.supportsUserAudio()) host.setUserWavetable(rustHarm.table());
+  const GESTURE = rustIds('GESTURE');
+  const HARM_SIZE = rustIds('SIZE');
   let fftOverlay = null;
   function openFftEditor() {
     if (fftOverlay) fftOverlay.remove();
     const ov = document.createElement('div');
     ov.className = 's2-overlay';
     const box = document.createElement('div');
-    box.className = 's2-overlay-box';
-    box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">WAVETABLE FFT EDITOR · USER BANK</span></div>';
+    box.className = 's2-overlay-box s2-harm-box';
+    box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">HARMONIC EDITOR · USER WAVETABLE</span></div>';
     const apply = () => {
-      host.setUserWavetableHarmonics(harmA, harmB);
+      host.setUserWavetableDoc(rustHarm.table(), rustHarm.save());
       for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     };
-    const canvases = [];
-    const mkEditor = (label, arr) => {
-      const lbl = document.createElement('div');
-      lbl.className = 's2-micro-lbl';
-      lbl.textContent = label;
-      box.appendChild(lbl);
-      const cv = document.createElement('canvas');
-      cv.width = 320;
-      cv.height = 110;
-      cv.className = 's2-fft-canvas';
-      cv.style.touchAction = 'none';
-      const draw = () => {
-        const c = cv.getContext('2d');
-        c.fillStyle = UI_THEME.well;
-        c.fillRect(0, 0, cv.width, cv.height);
-        const bw = cv.width / FFT_BINS;
-        for (let i = 0; i < FFT_BINS; i++) {
-          const bh = arr[i] * (cv.height - 6);
-          c.fillStyle = i === 0 ? UI_THEME.ink : UI_THEME.sig;
-          c.fillRect(i * bw + 1, cv.height - bh, bw - 2, bh);
-        }
-      };
-      let down = false;
-      const setAt = (e) => {
-        const r = cv.getBoundingClientRect();
-        const i = Math.max(0, Math.min(FFT_BINS - 1, Math.floor(((e.clientX - r.left) / r.width) * FFT_BINS)));
-        arr[i] = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height));
-        if (arr[i] < 0.03) arr[i] = 0;
-        draw();
-      };
-      cv.addEventListener('pointerdown', (e) => {
-        down = true;
-        cv.setPointerCapture(e.pointerId);
-        setAt(e);
-      });
-      cv.addEventListener('pointermove', (e) => {
-        if (down) setAt(e);
-      });
-      const up = () => {
-        if (down) apply();
-        down = false;
-      };
-      cv.addEventListener('pointerup', up);
-      cv.addEventListener('pointercancel', up);
-      box.appendChild(cv);
-      canvases.push(draw);
+    const hint = document.createElement('div');
+    hint.className = 's2-micro-lbl';
+    hint.textContent = 'Frames (tap one) · levels · phases: drag to draw; grey frames are made from the key frames around them';
+    box.appendChild(hint);
+    const cv = document.createElement('canvas');
+    cv.className = 's2-fft-canvas';
+    cv.style.touchAction = 'none';
+    box.appendChild(cv);
+    const nav = document.createElement('div');
+    nav.className = 's2-clip-edit s2-harm-nav';
+    const frameLbl = document.createElement('span');
+    frameLbl.className = 's2-micro-lbl s2-harm-frame';
+    const draw = () => {
+      const r = cv.getBoundingClientRect();
+      const f = rustHarm.frame();
+      frameLbl.textContent = `FRAME ${f + 1}/${HARM_SIZE.HARM_FRAMES} · ${HARM_FRAME_KINDS[rustHarm.kind(f)] || ''}`;
+      const ctx = cv.getContext('2d');
+      if (!ctx || r.width < 2 || r.height < 2) return;
+      const dpr = window.devicePixelRatio || 1;
+      cv.width = r.width * dpr;
+      cv.height = r.height * dpr;
+      ctx.setTransform(cv.width / r.width, 0, 0, cv.height / r.height, 0, 0);
+      uiPaintWell(ctx, r.width, r.height);
+      paintDisplay(ctx, rustHarm.view(r.width, r.height));
+    };
+    let down = false;
+    let edited = false;
+    const send = (e, phase) => {
+      const r = cv.getBoundingClientRect();
+      const g = rustHarm.pointer(phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+      if (g !== GESTURE.NONE) draw();
+      return g;
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      down = true;
+      cv.setPointerCapture(e.pointerId);
+      edited = send(e, POINTER.DOWN) === GESTURE.EDIT;
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (down && send(e, POINTER.MOVE) === GESTURE.EDIT) edited = true;
+    });
+    const up = (e) => {
+      if (!down) return;
+      down = false;
+      send(e, POINTER.UP);
+      if (edited) apply();
+      edited = false;
+    };
+    cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointercancel', up);
+    const runOp = (op) => {
+      if (rustHarm.run(op) === GESTURE.EDIT) apply();
       draw();
     };
-    mkEditor('FRAME 1 HARMONICS (WT POS 0%) — drag to draw bins 1–32', harmA);
-    mkEditor('FRAME 16 HARMONICS (WT POS 100%)', harmB);
+    const navBtn = (label, title, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-mini-btn';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', fn);
+      nav.appendChild(b);
+      return b;
+    };
+    navBtn('<', 'Previous frame', () => {
+      rustHarm.step(-1);
+      draw();
+    });
+    nav.appendChild(frameLbl);
+    navBtn('>', 'Next frame', () => {
+      rustHarm.step(1);
+      draw();
+    });
+    const menuBtn = navBtn('EDIT ▾', 'Operations on this frame from the cursor, on the row last drawn on', () => {
+      showPopover(menuBtn, (menu) => {
+        popHead(menu, 'Edit frame');
+        HARM_OP_NAMES.slice(0, HARM_SIZE.HARM_MENU).forEach((name, op) => {
+          popItem(menu, name, () => {
+            closeKnobMenu();
+            runOp(op);
+          });
+        });
+      });
+    });
+    box.appendChild(nav);
     const btns = document.createElement('div');
     btns.className = 's2-clip-edit';
-    let target = harmA;
-    const tgt = document.createElement('button');
-    tgt.type = 'button';
-    tgt.className = 's2-toggle is-cyan is-active';
-    tgt.textContent = 'FILL: FRAME 1';
-    tgt.addEventListener('click', () => {
-      target = target === harmA ? harmB : harmA;
-      tgt.textContent = target === harmA ? 'FILL: FRAME 1' : 'FILL: FRAME 16';
-    });
-    btns.appendChild(tgt);
-    HARMONIC_SHAPES.forEach((name, shape) => {
+    HARM_OP_NAMES.slice(HARM_SIZE.HARM_MENU).forEach((name, k) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 's2-toggle';
       b.textContent = name;
-      b.addEventListener('click', () => {
-        target.set(harmonicFill(shape, Math.random() * 0x100000000));
-        canvases.forEach((d) => d());
-        apply();
-      });
+      b.title = 'Fill the levels of this frame';
+      b.addEventListener('click', () => runOp(HARM_SIZE.HARM_MENU + k));
       btns.appendChild(b);
     });
     const close = document.createElement('button');
@@ -2578,6 +2589,8 @@ export function mountSynthUi(container, host) {
     ov.appendChild(box);
     document.body.appendChild(ov);
     fftOverlay = ov;
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => draw()).observe(cv);
+    draw();
     apply();
   }
 

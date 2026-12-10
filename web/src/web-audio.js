@@ -219,6 +219,32 @@ export function harmonicFill(shape, seed) {
   return _aeMem(_aeEx, Float32Array, p, _aeEx.harmonic_fill_bins()).slice();
 }
 
+// The harmonic editor of the user wavetable (crates/wasm/src/harm_edit.rs), held by the page's wasm instance:
+// floats go in through harm_in_ptr and come out through harm_out_ptr.
+export const HARM_OP_NAMES = rustLabels('HARM_OP');
+export const HARM_FRAME_KINDS = rustLabels('HARM_FRAME');
+const _aeHarmPut = (values) => {
+  const data = Float32Array.from(values, (v) => Number(v));
+  _aeMem(_aeEx, Float32Array, _aeEx.harm_in_ptr(), data.length).set(data);
+  return data.length;
+};
+const _aeHarmOut = (len) => _aeMem(_aeEx, Float32Array, _aeEx.harm_out_ptr(), len).slice();
+export const rustHarm = {
+  reset: (seed) => _aeEx.harm_reset(seed >>> 0),
+  load: (saved) => _aeEx.harm_load(_aeHarmPut(saved)) === 1,
+  loadPair: (a, b) => _aeEx.harm_load_pair(_aeHarmPut([...a, ...b]) >>> 1) === 1,
+  import: (data) => _aeEx.harm_import(_aeHarmPut(data)) === 1,
+  pointer: (phase, x, y, w, h) => _aeEx.harm_pointer(phase, x, y, w, h),
+  run: (op) => _aeEx.harm_run(op),
+  step: (dir) => _aeEx.harm_step(dir),
+  frame: () => _aeEx.harm_frame(),
+  // HARM_FRAME code of frame f: 1 a key frame, 0 made from its neighbours
+  kind: (f) => _aeEx.harm_is_key(f),
+  view: (w, h) => _aeHarmOut(_aeEx.harm_view(w, h) * _aeStride('DISPLAY_ITEM')),
+  table: () => _aeHarmOut(_aeEx.harm_table()),
+  save: () => Array.from(_aeHarmOut(_aeEx.harm_save())),
+};
+
 // Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
 export const rustKnob = (op, ...args) => _aeEx[`knob_${op}`](...args);
 export const rustKnobView = (h) => _aeShellJson(_aeEx.knob_view(h));
@@ -2152,6 +2178,24 @@ export class WebAudioHost {
     }
     const r = await this._call([_aeCall('engine_wavetable_additive', [H], { put, out: 'ext' })], { ask: true, quiet: true });
     this.setUserWavetable(r[0].data);
+  }
+
+  // The user wavetable the harmonic editor built (16 frames x 1024 samples), kept with the editor's saved state.
+  setUserWavetableDoc(pcm, doc) {
+    const kept = { a: [], b: [], doc };
+    if (this._deviceStore) this._deviceStore.harmonics.write(kept);
+    else {
+      try {
+        localStorage.setItem(_AE_USER_WT_KEY, JSON.stringify(kept));
+      } catch (_) {}
+    }
+    this.setUserWavetable(pcm);
+  }
+
+  // What rustHarm.import takes from wavetable bank `bank` as it plays (levels and phases of 16 frames).
+  async getWavetableHarmImport(bank) {
+    const r = await this._call([_aeCall('engine_wt_harm_import', [bank >>> 0], { out: 'ext' })], { ask: true, quiet: true });
+    return r[0].data;
   }
 
   // Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank`, `n` of them; null without the Rust call.

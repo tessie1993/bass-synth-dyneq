@@ -2,7 +2,7 @@
 //! buffer, and pointer gestures that answer with PARAM_VALUE pairs the page sets.
 
 use crate::WasmHost;
-use bass_synth_dsp::osc_view::{Pointer, ITEM_FLOATS};
+use bass_synth_dsp::osc_view::{table_harmonics, Pointer, HARM_BINS, HARM_FRAMES, ITEM_FLOATS};
 
 fn slot(osc: u32) -> usize {
     (osc as usize).min(2)
@@ -38,6 +38,16 @@ pub unsafe extern "C" fn engine_osc_wt_mode_next(ptr: *mut WasmHost, osc: u32) -
     let d = &mut (*ptr).osc_displays[slot(osc)];
     d.wt = d.wt.next();
     d.wt as u32
+}
+
+/// The harmonics `harm_import` takes, read from wavetable bank `bank` as it plays: HARM_FRAMES frames spread
+/// over its own, each HARM_BINS amplitudes then HARM_BINS phases, in the ext PCM buffer; returns the length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_harm_import(ptr: *mut WasmHost, bank: u32) -> usize {
+    let host = &mut *ptr;
+    let n = HARM_FRAMES * 2 * HARM_BINS;
+    table_harmonics(&host.engine, bank as usize, &mut host.ext_pcm[..n]);
+    n
 }
 
 /// The multisample envelope graph of oscillator `osc` as DISPLAY_ITEM records; returns the item count.
@@ -158,6 +168,9 @@ mod tests {
             );
             assert_eq!(engine_osc_gesture(h), Gesture::View as u32);
             assert_eq!(engine_osc_wt_mode(h, 0), WtView::Frames as u32);
+            let n = engine_wt_harm_import(h, 0);
+            assert_eq!(n, HARM_FRAMES * 2 * HARM_BINS);
+            assert!((&*h).ext_pcm[..HARM_BINS].iter().any(|&a| a > 0.1));
             engine_set_param(h, 101, 1.0);
             assert_eq!(engine_osc_wt_view(h, 0, 320.0, 140.0), 0);
             engine_destroy(h);

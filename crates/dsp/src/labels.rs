@@ -291,6 +291,8 @@ pub const LISTS: &[LabelList] = &[
     list("HARMONIC_SHAPE", 0, &HARMONIC_SHAPE),
     list("WT_MORPH", 0, &WT_MORPH),
     list("WT_VIEW", 0, &crate::osc_view::WT_VIEWS),
+    list("HARM_OP", 0, &crate::osc_view::HARM_OPS),
+    list("HARM_FRAME", 0, &crate::osc_view::HARM_FRAME_KINDS),
 ];
 
 #[cfg(test)]

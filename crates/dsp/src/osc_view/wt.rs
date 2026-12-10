@@ -144,12 +144,22 @@ pub(super) fn wave(e: &BassSynthEngine, osc: usize, w: f32, h: f32, o: &mut Out)
 /// Amplitudes of harmonics 1..=`out.len()` (at most `SPEC_FFT / 2 - 1`) of frame `frame` of bank `bank`: a full
 /// scale sine reads 1.
 pub fn frame_spectrum(e: &BassSynthEngine, bank: usize, frame: usize, out: &mut [f32]) {
+    frame_harmonics(e, bank, frame, out, &mut []);
+}
+
+/// `frame_spectrum`, and the phases (0..1 of a turn) of as many harmonics as `phases` holds: harmonic h at
+/// amplitude a and phase p is `a * sin(2 pi (h t + p))`.
+pub fn frame_harmonics(e: &BassSynthEngine, bank: usize, frame: usize, amps: &mut [f32], phases: &mut [f32]) {
     let (mut re, mut im) = (vec![0.0; SPEC_FFT], vec![0.0; SPEC_FFT]);
     e.get_wavetable_preview(bank, frame, &mut re);
     fft_in_place(&mut re, &mut im, false);
     let g = 2.0 / SPEC_FFT as f32;
-    for (h, o) in out.iter_mut().enumerate().take(SPEC_FFT / 2 - 1) {
+    for (h, o) in amps.iter_mut().enumerate().take(SPEC_FFT / 2 - 1) {
         *o = re[h + 1].hypot(im[h + 1]) * g;
+    }
+    for (h, o) in phases.iter_mut().enumerate().take(SPEC_FFT / 2 - 1) {
+        let turn = (im[h + 1].atan2(re[h + 1]) + core::f32::consts::FRAC_PI_2) / core::f32::consts::TAU;
+        *o = turn.rem_euclid(1.0);
     }
 }
 
