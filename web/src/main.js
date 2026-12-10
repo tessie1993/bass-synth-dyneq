@@ -847,6 +847,7 @@ function bootstrapBassSynthApp() {
       if (typeof ResizeObserver === 'function') new ResizeObserver(syncNavH).observe(groupBar);
       synthUi.onViewChange(currentView);
 
+      let meterLevel = '';
       const renderLoop = () => {
         rafId = requestAnimationFrame(renderLoop);
         if (document.hidden) return;
@@ -856,8 +857,11 @@ function bootstrapBassSynthApp() {
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
         if (telemetry && telemetry.length > TELE.meterOutR) {
           const peak = Math.max(Math.abs(telemetry[TELE.meterOutL] || 0), Math.abs(telemetry[TELE.meterOutR] || 0));
-          const pct = Math.max(0, Math.min(100, peak * 100));
-          meterFill.style.width = `${pct.toFixed(1)}%`;
+          const level = Math.max(0, Math.min(1, peak)).toFixed(2);
+          if (level !== meterLevel) {
+            meterLevel = level;
+            meterFill.style.transform = `scaleX(${level})`;
+          }
         }
       };
       if (rafId) cancelAnimationFrame(rafId);
