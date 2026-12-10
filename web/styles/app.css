@@ -1596,6 +1596,12 @@ input {
 }
 .s2-harm-box { width: min(640px, 100%); }
 .s2-harm-frame { flex: 1 1 auto; text-align: center; }
+.s2-wte-canvas { flex: none; height: clamp(300px, 62vh, 560px); touch-action: none; }
+.s2-wte-row { flex-wrap: wrap; gap: 4px; }
+.s2-wte-count { width: 52px; }
+.s2-wte-grid .s2-wte-step { min-width: 44px; min-height: 40px; font-size: 14px; }
+.s2-wte-grid-val { min-width: 52px; text-align: center; font-size: 12px; }
+.s2-wte-status { min-height: 1em; }
 .s2-knob-menu-row .s2-step-btn.is-active {
   background: var(--ng-leaf);
   color: var(--ng-surface-0);

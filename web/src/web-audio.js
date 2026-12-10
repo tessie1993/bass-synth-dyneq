@@ -219,30 +219,37 @@ export function harmonicFill(shape, seed) {
   return _aeMem(_aeEx, Float32Array, p, _aeEx.harmonic_fill_bins()).slice();
 }
 
-// The harmonic editor of the user wavetable (crates/wasm/src/harm_edit.rs), held by the page's wasm instance:
-// floats go in through harm_in_ptr and come out through harm_out_ptr.
-export const HARM_OP_NAMES = rustLabels('HARM_OP');
-export const HARM_FRAME_KINDS = rustLabels('HARM_FRAME');
-const _aeHarmPut = (values) => {
+// The wavetable editor of the user wavetable (crates/wasm/src/wt_edit.rs), held by the page's wasm instance:
+// floats go in at wte_in, text at wte_bytes_in; views and texts come out at wte_out_ptr and wte_bytes_ptr.
+export const WTE_OP_NAMES = rustLabels('WTE_OP');
+export const WTE_TEXT = rustIds('WTE_TEXT');
+const _aeWteText = (len) => _aeText(_aeMem(_aeEx, Uint8Array, _aeEx.wte_bytes_ptr(), len).slice());
+const _aeWtePut = (values) => {
   const data = Float32Array.from(values, (v) => Number(v));
-  _aeMem(_aeEx, Float32Array, _aeEx.harm_in_ptr(), data.length).set(data);
+  _aeMem(_aeEx, Float32Array, _aeEx.wte_in(data.length), data.length).set(data);
   return data.length;
 };
-const _aeHarmOut = (len) => _aeMem(_aeEx, Float32Array, _aeEx.harm_out_ptr(), len).slice();
-export const rustHarm = {
-  reset: (seed) => _aeEx.harm_reset(seed >>> 0),
-  load: (saved) => _aeEx.harm_load(_aeHarmPut(saved)) === 1,
-  loadPair: (a, b) => _aeEx.harm_load_pair(_aeHarmPut([...a, ...b]) >>> 1) === 1,
-  import: (data) => _aeEx.harm_import(_aeHarmPut(data)) === 1,
-  pointer: (phase, x, y, w, h) => _aeEx.harm_pointer(phase, x, y, w, h),
-  run: (op) => _aeEx.harm_run(op),
-  step: (dir) => _aeEx.harm_step(dir),
-  frame: () => _aeEx.harm_frame(),
-  // HARM_FRAME code of frame f: 1 a key frame, 0 made from its neighbours
-  kind: (f) => _aeEx.harm_is_key(f),
-  view: (w, h) => _aeHarmOut(_aeEx.harm_view(w, h) * _aeStride('DISPLAY_ITEM')),
-  table: () => _aeHarmOut(_aeEx.harm_table()),
-  save: () => Array.from(_aeHarmOut(_aeEx.harm_save())),
+const _aeWtePutText = (text) => {
+  const bytes = _aeBytes(text);
+  _aeMem(_aeEx, Uint8Array, _aeEx.wte_bytes_in(bytes.length), bytes.length).set(bytes);
+  return bytes.length;
+};
+export const rustWte = {
+  reset: (seed) => _aeEx.wte_reset(seed >>> 0),
+  load: (saved) => _aeEx.wte_load(_aeWtePut(saved)) === 1,
+  loadPair: (a, b) => _aeEx.wte_load_pair(_aeWtePut([...a, ...b]) >>> 1) === 1,
+  loadText: (text) => _aeEx.wte_load_text(_aeWtePutText(text)) === 1,
+  saveText: () => _aeWteText(_aeEx.wte_save_text()),
+  // A played table ({ pcm, frames, cycle, morph, real }, getWavetableCycles) as the table to edit
+  import: (t) => _aeWtePut(t.pcm) > 0 && _aeEx.wte_import(t.frames, t.cycle, t.morph, t.real) === 1,
+  pointer: (phase, x, y, w, h, t) => _aeEx.wte_pointer(phase, x, y, w, h, t),
+  run: (op) => _aeEx.wte_run(op),
+  on: (op) => _aeEx.wte_on(op) === 1,
+  setFrames: (n) => _aeEx.wte_set_frames(n >>> 0),
+  frames: () => _aeEx.wte_frames(),
+  step: (dir) => _aeEx.wte_step(dir),
+  text: (kind) => _aeWteText(_aeEx.wte_text(kind)),
+  view: (w, h) => _aeMem(_aeEx, Float32Array, _aeEx.wte_out_ptr(), _aeEx.wte_view(w, h) * _aeStride('DISPLAY_ITEM')).slice(),
 };
 
 // Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
@@ -2116,15 +2123,23 @@ export class WebAudioHost {
     return this._wtQueue;
   }
 
-  async _sizedTable(osc, pcm, frames, cycle, morph) {
+  _sizedTable(osc, pcm, frames, cycle, morph) {
+    return this._sizedSend((ex, b) => {
+      const at = ex.wt_build_input(b, pcm.length);
+      if (!at) return -1;
+      _aeMem(ex, Float32Array, at, pcm.length).set(pcm);
+      return ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, morph >>> 0);
+    });
+  }
+
+  // build(ex, b): the frames the Rust build made (0 none, -1 too large); then its messages go to the worklet.
+  async _sizedSend(build) {
     const ex = this._ex;
     if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio is not ready' };
     if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
     const b = this._wtBuild.b;
-    const at = ex.wt_build_input(b, pcm.length);
-    if (!at) return { ok: false, reason: 'The table is too large' };
-    _aeMem(ex, Float32Array, at, pcm.length).set(pcm);
-    const built = ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, morph >>> 0);
+    const built = build(ex, b);
+    if (built < 0) return { ok: false, reason: 'The table is too large' };
     if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
     const took = ex.wt_build_morph(b);
     for (let len = ex.wt_build_next(b); len; len = ex.wt_build_next(b)) {
@@ -2186,22 +2201,62 @@ export class WebAudioHost {
     this.setUserWavetable(r[0].data);
   }
 
-  // The user wavetable the harmonic editor built (16 frames x 1024 samples), kept with the editor's saved state.
-  setUserWavetableDoc(pcm, doc) {
-    const kept = { a: [], b: [], doc };
+  // The wavetable editor's table (rustWte.saveText): one undo step, then the audio side keeps it for patches and
+  // undo, and the device keeps it for the next session. Resolves with the doc generation the engine gave it.
+  async setWtDoc(text) {
+    const kept = { a: [], b: [], text };
     if (this._deviceStore) this._deviceStore.harmonics.write(kept);
     else {
       try {
         localStorage.setItem(_AE_USER_WT_KEY, JSON.stringify(kept));
       } catch (_) {}
     }
-    this.setUserWavetable(pcm);
+    const bytes = _aeBytes(text);
+    const set = _aeCall('engine_wt_doc_set', [bytes.length], { put: [{ to: 'file', data: bytes }] });
+    const r = await this._call([_aeCall('hist_mark', ['E']), set, _aeCall('hist_push_mark_changed', ['E'])], { ask: true, quiet: true });
+    this._wtDocGen = r[1];
+    return r[1];
   }
 
-  // What rustHarm.import takes from wavetable bank `bank` as it plays (levels and phases of 16 frames).
-  async getWavetableHarmImport(bank) {
-    const r = await this._call([_aeCall('engine_wt_harm_import', [bank >>> 0], { out: 'ext' })], { ask: true, quiet: true });
-    return r[0].data;
+  // The engine's editor table when it changed other than through setWtDoc (undo, a patch), else null.
+  async wtDocChanged() {
+    const r = await this._call([_aeCall('engine_wt_doc_gen'), _aeCall('engine_wt_doc_get', [], { out: 'file' })], { ask: true, quiet: true });
+    if (r[0] === this._wtDocGen || !r[1].r) return null;
+    this._wtDocGen = r[0];
+    return _aeText(r[1].data);
+  }
+
+  // Builds the editor's table (rustWte) at its own frame count into the user slot; a build already waiting
+  // takes the latest edit. Resolves as setSizedWavetable does.
+  setEditedWavetable() {
+    if (this._wtEditWaiting) return this._wtEditWaiting;
+    const run = () => {
+      this._wtEditWaiting = null;
+      return this._sizedSend((ex, b) => ex.wt_build_edit(b)).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
+    };
+    this._wtEditWaiting = this._wtQueue = (this._wtQueue || Promise.resolve()).then(run);
+    return this._wtEditWaiting;
+  }
+
+  // Every frame of wavetable bank `bank` as it plays, at the editor's cycle length:
+  // { pcm, frames, cycle, morph, real } for rustWte.import.
+  async getWavetableCycles(bank) {
+    const cycle = _AE_SIZE.WTE_CYCLE;
+    const parts = [];
+    let frames = 0;
+    for (;;) {
+      const r = await this._call([_aeCall('engine_wt_cycles', [bank >>> 0, frames], { out: 'ext', mul: cycle })], { ask: true, quiet: true });
+      if (!r[0].r) break;
+      parts.push(r[0].data);
+      frames += r[0].r;
+    }
+    const pcm = new Float32Array(frames * cycle);
+    let at = 0;
+    for (const p of parts) {
+      pcm.set(p, at);
+      at += p.length;
+    }
+    return { pcm, frames, cycle, morph: this.getWavetableMorph(bank), real: this.getWavetableRealFrames(bank) };
   }
 
   // Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank`, `n` of them; null without the Rust call.
@@ -2211,6 +2266,7 @@ export class WebAudioHost {
     return r[0].data;
   }
 
+  // The editor's table kept on the device: { text } or, from earlier versions, { doc } or levels { a, b }.
   getUserWavetableHarmonics() {
     let d = null;
     try {

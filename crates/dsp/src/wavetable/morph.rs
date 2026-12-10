@@ -31,12 +31,25 @@ pub fn morph_slot(k: usize, real: usize) -> usize {
 /// Harmonic `h` of frame `f` of `src` as `mode` takes it: magnitude only where it zeroes phase.
 fn source(src: &Spectra, f: usize, h: usize, mode: u32) -> (f64, f64) {
     let at = f * SPEC_BINS + h;
-    let (re, im) = (src.re[at] as f64, src.im[at] as f64);
+    as_taken((src.re[at] as f64, src.im[at] as f64), h, mode)
+}
+
+/// Harmonic `h` (1 the fundamental) of a frame as `mode` takes it.
+pub(crate) fn as_taken((re, im): (f64, f64), h: usize, mode: u32) -> (f64, f64) {
     let zero = mode == WT_MORPH_ZERO_ALL || (mode == WT_MORPH_ZERO_FUND && h == 1);
     if zero {
         (re.hypot(im), 0.0)
     } else {
         (re, im)
+    }
+}
+
+/// A harmonic `t` of the way from `a` to `b` (both as `as_taken` gives them) by `mode`.
+pub(crate) fn between(a: (f64, f64), b: (f64, f64), t: f64, mode: u32) -> (f64, f64) {
+    if mode == WT_MORPH_CROSSFADE {
+        (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+    } else {
+        spectral(a, b, t)
     }
 }
 
@@ -60,10 +73,8 @@ pub(super) fn fill(src: &Spectra, real: usize, mode: u32, out: &mut Spectra) {
                     a
                 } else if s == sb {
                     b
-                } else if mode == WT_MORPH_CROSSFADE {
-                    (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
                 } else {
-                    spectral(a, b, t)
+                    between(a, b, t, mode)
                 };
                 out.re[at + h] = re as f32;
                 out.im[at + h] = im as f32;

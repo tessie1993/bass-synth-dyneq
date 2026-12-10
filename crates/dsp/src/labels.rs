@@ -293,6 +293,8 @@ pub const LISTS: &[LabelList] = &[
     list("WT_VIEW", 0, &crate::osc_view::WT_VIEWS),
     list("HARM_OP", 0, &crate::osc_view::HARM_OPS),
     list("HARM_FRAME", 0, &crate::osc_view::HARM_FRAME_KINDS),
+    list("WTE_OP", 0, crate::osc_view::WTE_OPS),
+    list("WTE_FRAME", 0, &crate::osc_view::WTE_FRAME_KINDS),
 ];
 
 #[cfg(test)]

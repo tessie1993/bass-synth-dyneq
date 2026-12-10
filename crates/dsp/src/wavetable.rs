@@ -24,6 +24,7 @@ mod sized;
 mod sized_tests;
 mod transfer;
 
+pub(crate) use morph::{as_taken as morph_as_taken, between as morph_between};
 pub use morph::{
     morph_slot, WT_MORPHS, WT_MORPH_CROSSFADE, WT_MORPH_NONE, WT_MORPH_SPECTRAL, WT_MORPH_ZERO_ALL, WT_MORPH_ZERO_FUND,
 };

@@ -100,6 +100,9 @@ impl BassSynthEngine {
             }
         }
         self.key_curves.write_lines(&mut out);
+        if let Some(line) = self.wt_doc_line() {
+            let _ = writeln!(out, "{line}");
+        }
         self.write_asset_lines(&mut out);
         out
     }
@@ -148,6 +151,10 @@ impl BassSynthEngine {
             let Some((k, v)) = line.split_once('=') else { continue };
             if k.trim() == "IR" {
                 self.conv_patch_read(v);
+                continue;
+            }
+            if k.trim() == crate::wt_doc::LINE_KEY {
+                self.set_wt_doc(v);
                 continue;
             }
             if k.trim().starts_with(crate::fx::slots::LINE_PREFIX) {
