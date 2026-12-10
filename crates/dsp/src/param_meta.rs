@@ -615,6 +615,9 @@ fn sample_play(t: &mut Table) {
             Float,
         );
         t.pct(b + K_WIN_SKEW_RAND, format!("{p} Grain Window Skew Rand"), 0.005);
+        t.pct(b + K_SPEC_LO, format!("{p} Spectral Freq Lo"), 0.005);
+        t.pct(b + K_SPEC_HI, format!("{p} Spectral Freq Hi"), 0.005);
+        t.toggle(b + K_SPEC_SMOOTH, format!("{p} Spectral Smooth Band"));
     }
 }
 

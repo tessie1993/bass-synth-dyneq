@@ -2546,9 +2546,10 @@ impl OscState {
                         *a = 0.0;
                         continue;
                     }
-                    let m = spectral::filter_mask(params.spec_filter, (h + 1) as f32 * table_freq, fc);
+                    let hz = (h + 1) as f32 * table_freq;
+                    let m = spectral::filter_mask(params.spec_filter, hz, fc);
                     let parity = if h % 2 == 0 { odd_w } else { even_w };
-                    *a *= (1.0 - mix + mix * m) * parity;
+                    *a *= (1.0 - mix + mix * m) * parity * params.sx.spec_band(hz);
                 }
                 let tab = &mut self.spec_tab[v];
                 tab[0] = tab[1];
@@ -4220,6 +4221,41 @@ mod osc_panel_tests {
         let top = (20_000.0 / SR * 32768.0) as usize;
         let db = off_harmonic_db_below(&spectral_saw(&shape(0.0), 683), 683.0, top);
         assert!(db < -65.0, "{db:.1} dBc off the harmonics");
+    }
+
+    /// The low and high frequency markers keep the harmonics between them: a brick wall, or with
+    /// Smooth fourth-order Butterworth edges (-3 dB at a marker, -24 dB an octave past it).
+    #[test]
+    fn spectral_freq_lo_and_hi_band_the_resynthesis() {
+        use crate::sample_play::spec_hz;
+        use crate::wavetable::quality_tests::amplitudes;
+        let bin = 89;
+        let f0 = (SR * bin as f32 / 32768.0) as f64;
+        let x = |hz: f32| (hz / 20.0).log10() / 3.0;
+        let mut p = shape(0.0);
+        p.sx.spec_lo = x(520.0);
+        p.sx.spec_hi = x(2100.0);
+        let dry = amplitudes(&spectral_saw(&shape(0.0), bin));
+        let band = amplitudes(&spectral_saw(&p, bin));
+        let db = |h: usize, a: &[f64]| 20.0 * (a[bin * h] / dry[bin * h]).log10();
+        for h in 1..=40 {
+            let hz = h as f64 * f0;
+            let d = db(h, &band);
+            if hz > 540.0 && hz < 2050.0 {
+                assert!(d.abs() < 0.1, "harmonic {h} at {hz:.0} Hz inside: {d:.1} dB");
+            } else if hz < 500.0 || hz > 2150.0 {
+                assert!(d < -60.0, "harmonic {h} at {hz:.0} Hz outside: {d:.1} dB");
+            }
+        }
+        p.sx.spec_smooth = true;
+        p.sx.spec_lo = x(4.0 * f0 as f32);
+        p.sx.spec_hi = x(16.0 * f0 as f32);
+        assert!((spec_hz(p.sx.spec_lo) as f64 / f0 - 4.0).abs() < 1e-3);
+        let soft = amplitudes(&spectral_saw(&p, bin));
+        for (h, want) in [(2, -24.1), (4, -3.0), (8, -0.0), (16, -3.0), (32, -24.1)] {
+            let d = db(h, &soft);
+            assert!((d - want).abs() < 0.3, "harmonic {h}: {d:.2} dB, want {want}");
+        }
     }
 
     #[test]
