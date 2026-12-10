@@ -247,6 +247,45 @@ fn bpm_mode_times_follow_the_tempo() {
     assert_eq!(knob_param(0, &p, F_ATTACK), extra_id(0, X_DIV));
 }
 
+// A LOOPed BPM envelope keeps its period: every peak stays within one sample of the beat grid over 64
+// bars, as each stage carries the time it ran past its end into the next one.
+#[test]
+fn looped_bpm_envelope_stays_on_the_beat() {
+    let (sr, bpm) = (44_100.0_f32, 120.0_f32);
+    // A 1/16 + D 1/16; A 1/8T + H 1/32 + D 1/8; A 1/64T + D 1/16D
+    for divs in [[8, 0, 8, 1], [9, 5, 11, 1], [1, 0, 10, 1]] {
+        let p = EnvParams {
+            bpm_sync: true,
+            looping: true,
+            sustain: 0.0,
+            divs,
+            ..EnvParams::default()
+        }
+        .resolved(bpm);
+        let len = |ms: f32| ms as f64 * 0.001 * sr as f64;
+        let attack = len(p.attack_ms);
+        let period = attack + len(p.hold_ms) + len(p.decay_ms);
+        let total = (64.0 * 4.0 * 60.0 / bpm * sr) as usize;
+        let v = render(&p, sr, usize::MAX, total, false);
+        let mut peaks = 0;
+        for i in 1..total {
+            if v[i] == 1.0 && v[i - 1] != 1.0 {
+                let want = attack + peaks as f64 * period - 1.0;
+                assert!(
+                    (i as f64 - want).abs() <= 1.0,
+                    "{divs:?}: peak {peaks} at sample {i}, the beat grid puts it at {want:.1}"
+                );
+                peaks += 1;
+            }
+        }
+        assert_eq!(
+            peaks,
+            ((total as f64 - attack) / period) as usize + 1,
+            "{divs:?}: every cycle peaks"
+        );
+    }
+}
+
 #[test]
 fn matrix_time_modulation_moves_the_knob() {
     let p = EnvParams {
@@ -952,6 +991,38 @@ fn nan_envelope_lines_in_patches_are_ignored() {
         assert!(l.iter().chain(&l2).all(|x| x.is_finite()), "{line}");
         assert!(l.iter().any(|x| *x != 0.0), "{line}: still plays");
     }
+}
+
+// Every panel knob that is a matrix destination gets a ring and takes drops, START and END included;
+// END of ENV 1 is none, as the amp always releases to 0.
+#[test]
+fn panel_knobs_name_their_matrix_destination() {
+    for env in 0..NUM_ENVS {
+        for f in 0..6 {
+            assert_eq!(
+                knob_mod_dest(env, f),
+                Some(base_id(env) + f),
+                "ENV {} knob {f}",
+                env + 1
+            );
+        }
+        assert_eq!(
+            knob_mod_dest(env, 6),
+            Some(extra_id(env, X_START)),
+            "ENV {} START",
+            env + 1
+        );
+        let end = if env == 0 { None } else { Some(extra_id(env, X_END)) };
+        assert_eq!(knob_mod_dest(env, 7), end, "ENV {} END", env + 1);
+        assert_eq!(knob_mod_dest(env, KNOB_FIELDS), None);
+    }
+    let p = EnvParams {
+        start: 0.25,
+        end: 0.5,
+        ..EnvParams::default()
+    };
+    assert!(near(knob_mod_pos(2, &p, 6, 0.25, 120.0), 0.5, 1e-6));
+    assert!(near(knob_mod_pos(2, &p, 7, -0.25, 120.0), 0.25, 1e-6));
 }
 
 #[test]

@@ -1329,7 +1329,7 @@ impl BassSynthEngine {
     }
 
     /// Moves the sounding voice in `slot` to the steal pool, where it fades out; the slot is left a
-    /// free voice that carries the envelopes and LFOs on for the note taking it.
+    /// free voice that carries the envelopes, LFOs and matrix state on for the note taking it.
     fn spill_voice(&mut self, slot: usize) {
         let t = self.steal_tails.iter().position(|t| !t.active).unwrap_or_else(|| {
             let mut best = 0;
@@ -1351,6 +1351,13 @@ impl BassSynthEngine {
         v.envs = tail.envs;
         v.lfos = tail.lfos;
         v.lfo_rate_knob = tail.lfo_rate_knob;
+        v.lfo_free_off = tail.lfo_free_off;
+        v.lfo_phase_off = tail.lfo_phase_off;
+        v.env_mod = tail.env_mod;
+        v.lfo_mod = tail.lfo_mod;
+        v.since_on = tail.since_on;
+        v.mod_slew = tail.mod_slew;
+        v.glide = tail.glide;
         v.follow = tail.follow;
         v.amp_slew = tail.amp_slew;
         self.voices_active = self.voices_active.saturating_sub(1);
@@ -1735,28 +1742,39 @@ impl BassSynthEngine {
             let prev = self.last_note_midi.replace(target_midi);
             self.note_alt = !self.note_alt;
             let starts = self.osc_note_phases();
-            let v = &mut self.voices[0];
+            let v = &self.voices[0];
             let was_active = v.active;
             let overlap = v.active && v.held;
             let legato = self.legato && overlap;
+            let (legato_on, inverted) = (self.legato, self.env_legato_inv);
+            let retrig = move |ei: usize| !overlap || legato_on == inverted[ei];
             let glide = prev.is_some() && (self.porta_always || overlap);
             let from = match prev {
                 Some(_) if glide && was_active => v.current_midi,
                 Some(p) if glide => p,
                 _ => target_midi,
             };
-            v.velo_from = if self.key_curves.velo_legato && overlap && glide {
+            let velo_from = if self.key_curves.velo_legato && overlap && glide {
                 key_curves::velo_glide(v.velo_from, v.velocity, v.glide_pos)
             } else {
                 vel
             };
+            // ENV 1 restarting from START under a sounding note would drop its level at once: as a stolen
+            // poly voice does, the sound fades out in the steal pool and the note starts under it from silence
+            let spilled = was_active && retrig(0) && self.env_params[0].steal_restart;
+            if spilled {
+                self.spill_voice(0);
+            }
+            let fresh = !was_active || spilled;
+            let v = &mut self.voices[0];
+            v.velo_from = velo_from;
             v.begin_glide(from, target_midi, self.glide_ms, self.porta_scaled, self.sample_rate);
             v.active = true;
             v.held = true;
             v.note = note;
             v.velocity = vel;
             v.age = self.note_counter;
-            if !was_active {
+            if fresh {
                 self.voices_active += 1;
             }
             self.newest_voice = 0;
@@ -1771,30 +1789,38 @@ impl BassSynthEngine {
             // LEGATO holds an envelope on overlapping notes, Legato Inverted flips that; a retrigger of a
             // sounding voice leaves from the current level unless Voice Steal Retrigger restarts it
             for ei in 0..NUM_ENVS {
-                if !overlap || self.legato == self.env_legato_inv[ei] {
+                if retrig(ei) {
                     v.envs[ei].note_on(!was_active || self.env_params[ei].steal_restart);
                     v.env_fresh = true;
                 }
             }
             if !was_active {
                 v.lfo_free_off = [0.0; NUM_LFOS];
+            }
+            if fresh {
                 v.amp_slew = 0.0;
                 v.fade = 1.0;
                 v.fade_step = 0.0;
             }
-            if !legato {
+            if spilled {
+                v.filter1.reset();
+                v.filter2.reset();
+            }
+            if !legato || spilled {
                 for i in 0..3 {
-                    let keep = osc_opts::keep_phase(&self.osc_params[i].opts, was_active, self.legato);
+                    let keep = osc_opts::keep_phase(&self.osc_params[i].opts, !fresh, self.legato);
                     v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, keep);
                     if let Some(p) = starts[i] {
                         v.oscs[i].set_phases(p);
                     }
                 }
                 // A sounding voice keeps its sub phase, as the oscillators do: a reset would click
-                if !was_active {
+                if fresh {
                     v.sub.note_on();
                 }
                 v.noise.note_on();
+            }
+            if !legato {
                 for (i, lfo) in v.lfos.iter_mut().enumerate() {
                     let lp = &self.lfo_params[i];
                     lfo.note_on(lp);

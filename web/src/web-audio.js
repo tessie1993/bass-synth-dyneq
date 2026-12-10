@@ -155,6 +155,8 @@ function _aePutUiText(text) {
 // Parameter and source addresses (crates/wasm/src/ids.rs, matrix.rs, mod_assign.rs)
 export const oscParam = (osc, k) => _aeEx.param_id_osc(osc, k);
 export const envParam = (env, k) => _aeEx.param_id_env(env, k);
+// Matrix destination an ENV panel knob shows its ring for, 0 if none (Rust: envelope::knob_mod_dest)
+export const envKnobModDest = (env, f) => _aeEx.env_knob_mod_dest(env, f);
 export const lfoParam = (lfo, k) => _aeEx.param_id_lfo(lfo, k);
 export const lfoExtParam = (lfo, k) => _aeEx.param_id_lfo_ext(lfo, k);
 export const lfoAuxParam = (lfo, k) => _aeEx.param_id_lfo_aux(lfo, k);

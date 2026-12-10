@@ -486,16 +486,20 @@ impl EnvState {
         match self.stage {
             EnvStage::Idle | EnvStage::Delay => {}
             EnvStage::Attack => {
-                self.pos += stage_inc(p.attack_ms, sample_rate);
+                let inc = stage_inc(p.attack_ms, sample_rate);
+                self.pos += inc;
                 if self.pos >= 1.0 {
+                    // The time past the stage end carries into the next stage, so a LOOP keeps its period
+                    let over = (self.pos - 1.0) / inc;
                     self.value = 1.0;
-                    self.pos = 1.0;
-                    self.elapsed = 0.0;
-                    self.stage = if stage_samples(p.hold_ms, sample_rate) >= 1.0 {
-                        EnvStage::Hold
+                    if stage_samples(p.hold_ms, sample_rate) >= 1.0 {
+                        self.stage = EnvStage::Hold;
+                        self.pos = 1.0;
+                        self.elapsed = over;
                     } else {
-                        EnvStage::Decay
-                    };
+                        self.stage = EnvStage::Decay;
+                        self.pos = 1.0 - over * stage_inc(p.decay_ms, sample_rate);
+                    }
                 } else {
                     let s = self.shape_for(p.stage_curve(0));
                     self.value = self.seg_from + (1.0 - self.seg_from) * s.rise(self.pos as f32);
@@ -504,20 +508,23 @@ impl EnvState {
             EnvStage::Hold => {
                 self.value = 1.0;
                 self.elapsed += 1.0;
-                if self.elapsed >= stage_samples(p.hold_ms, sample_rate) {
+                let hold = stage_samples(p.hold_ms, sample_rate);
+                if self.elapsed >= hold {
                     self.stage = EnvStage::Decay;
-                    self.pos = 1.0;
+                    self.pos = 1.0 - (self.elapsed - hold) * stage_inc(p.decay_ms, sample_rate);
                 }
             }
             EnvStage::Decay => {
-                self.pos -= stage_inc(p.decay_ms, sample_rate);
+                let inc = stage_inc(p.decay_ms, sample_rate);
+                self.pos -= inc;
                 if self.pos <= 0.0 {
                     self.value = sustain;
-                    self.pos = 0.0;
                     if p.looping {
                         self.stage = EnvStage::Attack;
+                        self.pos = -self.pos / inc * stage_inc(p.attack_ms, sample_rate);
                         self.seg_from = sustain;
                     } else {
+                        self.pos = 0.0;
                         self.stage = EnvStage::Sustain;
                     }
                 } else {
@@ -817,6 +824,18 @@ pub fn knob_param(env: usize, p: &EnvParams, field: u32) -> u32 {
         (7, _) => extra_id(env, X_END),
         (f, _) => base_id(env) + f,
     }
+}
+
+/// Matrix destination a panel knob shows its ring for and takes drops on: the ms time or level it
+/// moves, in BPM mode too. None where the knob is no destination (END of ENV 1, which always lands on 0).
+pub fn knob_mod_dest(env: usize, field: u32) -> Option<u32> {
+    let id = match field {
+        6 => extra_id(env, X_START),
+        7 => extra_id(env, X_END),
+        f if f < 6 => base_id(env) + f,
+        _ => return None,
+    };
+    crate::modulation::is_mod_dest(id).then_some(id)
 }
 
 /// Knob position (0..1) of a param value.
