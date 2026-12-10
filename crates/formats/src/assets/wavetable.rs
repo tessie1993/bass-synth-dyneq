@@ -366,16 +366,61 @@ fn fft_frames(x: &[f32], n: usize) -> Result<Frames, &'static str> {
     finish(data, pick.len(), Mode::Fft(n), notes, dropped, true)
 }
 
+/// Frame sizes a wavetable file without a `clm ` chunk is laid out in.
+const TABLE_FRAME_SIZES: [usize; 5] = [256, 512, 1024, 2048, 4096];
+
+/// Normalised correlation of `x` with itself `lag` samples later.
+fn lag_correlation(x: &[f32], lag: usize) -> f64 {
+    let (mut xy, mut xx, mut yy) = (0.0f64, 0.0f64, 0.0f64);
+    for (a, b) in x.iter().zip(&x[lag..]) {
+        let (a, b) = (*a as f64, *b as f64);
+        xy += a * b;
+        xx += a * a;
+        yy += b * b;
+    }
+    if xx * yy > 0.0 {
+        xy / (xx * yy).sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// The frame size of a wavetable file without a `clm ` chunk: the smallest standard size its length
+/// is a whole number of at which the audio repeats (neighbouring frames alike, and far more alike than
+/// half a frame apart), else one its pitch is (within 3 %), else 2048 when no pitch is found.
+fn table_frame_size(x: &[f32]) -> Option<usize> {
+    let fits: Vec<usize> = TABLE_FRAME_SIZES
+        .iter()
+        .copied()
+        .filter(|&n| x.len() % n == 0 && x.len() / n >= 2)
+        .collect();
+    let repeats = |n: usize| {
+        let c = lag_correlation(x, n);
+        c >= 0.3 && c >= lag_correlation(x, n / 2) + 0.3
+    };
+    if let Some(n) = fits.iter().copied().find(|&n| repeats(n)) {
+        return Some(n);
+    }
+    match average_period(x) {
+        Some(p) => fits.into_iter().find(|&n| (p - n as f64).abs() <= 0.03 * n as f64),
+        None => fits.into_iter().find(|&n| n == FRAME),
+    }
+}
+
 /// Mono source at `rate` -> frames. `clm`: frame size declared by the file.
 pub fn from_audio(x: &[f32], rate: u32, mode: Mode, clm: Option<usize>) -> Result<Frames, &'static str> {
     if x.is_empty() {
         return Err("The audio is empty");
     }
+    let mut sized = None;
     let mode = match mode {
         Mode::Auto => match clm {
             Some(n) => Mode::Split(n),
             None if x.len() <= SINGLE_CYCLE_MAX => Mode::SingleCycle,
-            None => Mode::PitchAverage,
+            None => {
+                sized = table_frame_size(x);
+                sized.map_or(Mode::PitchAverage, Mode::Split)
+            }
         },
         m => m,
     };
@@ -386,6 +431,8 @@ pub fn from_audio(x: &[f32], rate: u32, mode: Mode, clm: Option<usize>) -> Resul
             let mut notes = vec![split_label(n)];
             if clm == Some(n) {
                 notes[0] = format!("wavetable file: {}", notes[0]);
+            } else if sized == Some(n) {
+                notes[0] = format!("wavetable file (frame size from its length): {}", notes[0]);
             }
             if cycles.is_empty() {
                 cycles.push((0.0, x.len() as f64));
@@ -564,6 +611,23 @@ mod tests {
                 assert!(err < 0.05, "{:?} error {}", mode, err);
             }
         }
+    }
+
+    #[test]
+    fn auto_reads_a_table_file_without_clm_at_its_frame_size() {
+        let wav = crate::wav::decode(include_bytes!("../../../../docs/packs/akwf-analog/011-square-1.wav")).unwrap();
+        let f = from_audio(&wav.pcm, wav.sample_rate, Mode::Auto, None).unwrap();
+        assert_eq!((f.mode, f.count), (Mode::Split(512), 16), "{:?}", f.notes);
+        for &(n, frames) in &[(2048usize, 8usize), (1024, 6), (256, 32)] {
+            let src = cycles(n as f64, frames);
+            let f = from_audio(&src, 44_100, Mode::Auto, None).unwrap();
+            assert_eq!((f.mode, f.count), (Mode::Split(n), frames));
+        }
+        let off = cycles(1000.0, 12);
+        assert_eq!(
+            from_audio(&off, 44_100, Mode::Auto, None).unwrap().mode,
+            Mode::PitchAverage
+        );
     }
 
     #[test]
