@@ -345,9 +345,11 @@ input {
 
 .master-meter-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: linear-gradient(90deg, var(--ng-leaf) 0%, var(--ng-gold) 75%, var(--ng-alert) 100%);
-  transition: width 40ms linear;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  will-change: transform;
 }
 
 .main-workspace {

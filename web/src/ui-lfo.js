@@ -94,6 +94,7 @@ export function mountLfoPanel(kit) {
   // Input preferences only; the graph, its selection and every edit live in the Rust engine
   const S = { lfo: 0, tool: 0, shiftTool: 1, snap: true, telemetry: null };
   const editors = [];
+  let painted = null;
   const toolSyncs = [];
   const sharedSyncs = [];
   const paneSyncs = [];
@@ -492,7 +493,10 @@ export function mountLfoPanel(kit) {
 
     function draw() {
       const r = canvas.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2) return;
+      if (r.width < 2 || r.height < 2) {
+        painted = null;
+        return;
+      }
       cssW = r.width;
       cssH = r.height;
       const dpr = Math.min(3, globalThis.devicePixelRatio || 1);
@@ -557,6 +561,7 @@ export function mountLfoPanel(kit) {
 
     const ed = { canvas, draw };
     editors.push(ed);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => (painted = null)).observe(canvas);
     return ed;
   }
 
@@ -1308,10 +1313,15 @@ export function mountLfoPanel(kit) {
   function draw(telemetry) {
     if (telemetry) {
       S.telemetry = telemetry;
+      const live = [S.lfo, telLfoX(telemetry, S.lfo), telLfoY(telemetry, S.lfo)];
+      if (painted && live.every((v, i) => Object.is(v, painted[i]))) return;
+      painted = live;
     } else {
       syncShared();
+      painted = null;
     }
     if (card.offsetParent !== null) drawAll();
+    else painted = null;
   }
 
   // Folded header: the shown LFO, its shape or type, trigger mode and the rate readout the knob shows

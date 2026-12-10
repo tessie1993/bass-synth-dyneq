@@ -2048,6 +2048,7 @@ export function mountSynthUi(container, host) {
   let envDrag = -1;
   let envHover = -1;
   let lastEnvTelemetry = null;
+  let envPainted = NaN;
 
   // Knob position, readout and param value all come from the Rust engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
@@ -2147,12 +2148,15 @@ export function mountSynthUi(container, host) {
   const G_POLY = 89;
   const envGeom = () => ({ x0: 8, span: envCanvas.width - 16, yTop: 12, yBot: envCanvas.height - 10 });
   const envXY = (g, x, y) => [g.x0 + x * g.span, g.yBot - y * (g.yBot - g.yTop)];
-  const drawEnvCanvas = (telemetry) => {
+  const drawEnvCanvas = (telemetry, frame) => {
     if (telemetry) lastEnvTelemetry = telemetry;
     if (envDirty) {
       envDirty = false;
       for (let i = 0; i < envKnobs.length; i++) envKnobs[i]();
     }
+    const level = telEnv(lastEnvTelemetry, activeEnvIdx);
+    if (frame && level === envPainted) return;
+    envPainted = NaN;
     if (envCanvas.offsetParent === null) return;
     const cw = envCanvas.clientWidth;
     const ch = envCanvas.clientHeight;
@@ -2234,6 +2238,7 @@ export function mountSynthUi(container, host) {
         ctx.fillRect(w - 6, g.yBot - barH, 4, barH);
       }
     }
+    envPainted = level;
   };
   const envSyncAll = () => {
     envDirty = true;
@@ -3393,7 +3398,7 @@ export function mountSynthUi(container, host) {
 
   function renderFrame(telemetry) {
     const t = telemetry || host.getTelemetry();
-    drawEnvCanvas(t);
+    drawEnvCanvas(t, true);
     drawLfoCanvas(t);
     drawScope(t);
     seqUi.renderFrame(t);
