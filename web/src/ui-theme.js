@@ -69,7 +69,15 @@ const _uiBoxMeasure = (el) => {
   _uiBoxes.set(el, b);
   return b;
 };
-const _uiBoxObs = typeof ResizeObserver === 'function' ? new ResizeObserver((list) => list.forEach((e) => _uiBoxMeasure(e.target))) : null;
+// A removed element is let go (observer and cache); the next read of it, once re-attached, observes it again.
+const _uiBoxSeen = (e) => {
+  if (e.target.isConnected) _uiBoxMeasure(e.target);
+  else {
+    _uiBoxObs.unobserve(e.target);
+    _uiBoxes.delete(e.target);
+  }
+};
+const _uiBoxObs = typeof ResizeObserver === 'function' ? new ResizeObserver((list) => list.forEach(_uiBoxSeen)) : null;
 if (typeof window !== 'undefined') window.addEventListener('resize', () => _uiBoxGen++);
 // Writes that touch a node only when what it shows changes: an equal write still invalidates its style and layout
 export function uiText(el, s) {
@@ -85,8 +93,10 @@ export function uiAttr(el, k, v) {
 
 export function uiBox(el) {
   const b = _uiBoxes.get(el);
-  if (b && b.gen === _uiBoxGen && _uiBoxObs) return b;
-  if (!b && _uiBoxObs) _uiBoxObs.observe(el);
+  // A zero width is a hidden element that may have been shown since: measure it again
+  if (b && b.width > 0 && b.gen === _uiBoxGen && _uiBoxObs) return b;
+  // Border box, so a border change (which the rect includes) is told too
+  if (!b && _uiBoxObs) _uiBoxObs.observe(el, { box: 'border-box' });
   return _uiBoxMeasure(el);
 }
 
