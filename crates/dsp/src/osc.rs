@@ -15,7 +15,9 @@ use crate::spectral::{self, SPEC_H};
 use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WtViewKey, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
+mod remap;
 mod shape;
+pub use remap::{default_remap_curve, RemapShape};
 use shape::Adaa;
 
 pub const MAX_UNISON: usize = 16;
@@ -109,7 +111,7 @@ pub const SAMPLE_ROOT_DEFAULT: f32 = 36.0;
 pub const SCAN_LOOP_START_SPAN: f32 = 0.65;
 const SAMPLE_MIN_REGION: f64 = 1.0e-4;
 
-pub const NUM_WARP_MODES: u8 = 34;
+pub const NUM_WARP_MODES: u8 = 37;
 
 /// Indices 0-15 are the original list (kept for saved patches); 16+ follow the manual's warp menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +151,9 @@ pub enum WarpMode {
     TapeSat = 31,
     SoftSat = 32,
     Remap3 = 33,
+    Remap1 = 34,
+    Remap2 = 35,
+    Remap4 = 36,
 }
 
 const WARP_ALL: [WarpMode; NUM_WARP_MODES as usize] = [
@@ -186,6 +191,9 @@ const WARP_ALL: [WarpMode; NUM_WARP_MODES as usize] = [
     WarpMode::TapeSat,
     WarpMode::SoftSat,
     WarpMode::Remap3,
+    WarpMode::Remap1,
+    WarpMode::Remap2,
+    WarpMode::Remap4,
 ];
 
 impl WarpMode {
@@ -211,6 +219,9 @@ impl WarpMode {
                 | Self::AsymPlusMinus
                 | Self::OddEven
                 | Self::Remap3
+                | Self::Remap1
+                | Self::Remap2
+                | Self::Remap4
         )
     }
 
@@ -266,6 +277,9 @@ impl WarpMode {
                 | Self::Mirror
                 | Self::Quantize
                 | Self::Remap3
+                | Self::Remap1
+                | Self::Remap2
+                | Self::Remap4
                 | Self::PdFromOther
         )
     }
@@ -372,6 +386,8 @@ pub struct OscParams {
     pub opts: crate::osc_opts::OscOpts,
     /// Loop, scan and granular options (`sample_play`).
     pub sx: SmpExtras,
+    /// The drawn curve of the Remap 1, 2 and 4 warps.
+    pub remap: RemapShape,
 }
 
 impl Default for OscParams {
@@ -431,6 +447,7 @@ impl Default for OscParams {
             ms: MsParams::default(),
             opts: crate::osc_opts::OscOpts::default(),
             sx: SmpExtras::default(),
+            remap: RemapShape::default(),
         }
     }
 }
@@ -1012,6 +1029,7 @@ struct WarpRun<'a, 'b> {
     xm: [f32; 2],
     var: f32,
     sample_rate: f32,
+    remap: &'a RemapShape,
 }
 
 impl WarpPath {
@@ -1067,6 +1085,7 @@ impl WarpPath {
         let filt = self.filt.iter_mut().zip(self.shapers.iter_mut());
         for (v, ((t, (f, sh)), &[w1, w2])) in taps.iter().zip(filt).zip(&self.held).enumerate() {
             let ws = WarpSet {
+                remap: r.remap,
                 m1,
                 a1: w1,
                 m2,
@@ -1075,7 +1094,7 @@ impl WarpPath {
                 var: r.var,
                 odd_even,
             };
-            let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
+            let rate = read_rate(m1, w1, r.remap) * read_rate(m2, w2, r.remap);
             // a shaper hears the table band-limited to the output rate, so what it adds starts low
             let band = if shaped { 1 } else { subs };
             let read_inc = t.inc.abs() * rate / band as f32;
@@ -1150,7 +1169,8 @@ struct VoiceTap {
 
 /// Both warp slots of one unison voice, as one function of the oscillator phase.
 #[derive(Clone, Copy)]
-struct WarpSet {
+struct WarpSet<'a> {
+    remap: &'a RemapShape,
     m1: WarpMode,
     a1: f32,
     m2: WarpMode,
@@ -1160,7 +1180,7 @@ struct WarpSet {
     odd_even: bool,
 }
 
-impl WarpSet {
+impl WarpSet<'_> {
     /// The table through both phase warps, Odd/Even, the flips and the sync window, at phase `p`.
     #[inline(always)]
     fn read(&self, bank: &WtView, cur: &WtViewCursor, p: f32) -> f32 {
@@ -1170,8 +1190,8 @@ impl WarpSet {
     /// `read` from any table: `table` gives the unwarped table at a phase.
     #[inline(always)]
     fn read_with(&self, p: f32, table: impl Fn(f32) -> f32) -> f32 {
-        let p1 = apply_phase_warp(p, self.m1, self.a1, self.xm[0]);
-        let p2 = apply_phase_warp(p1, self.m2, self.a2, self.xm[1]);
+        let p1 = phase_warp(p, self.m1, self.a1, self.xm[0], self.remap);
+        let p2 = phase_warp(p1, self.m2, self.a2, self.xm[1], self.remap);
         let mut s = table(p2);
         if self.odd_even {
             let opp = table((p2 + 0.5).fract());
@@ -1796,6 +1816,7 @@ impl OscState {
             xm,
             var: params.sync_var,
             sample_rate,
+            remap: &params.remap,
         };
         let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r, false);
         if self.xfade > 0.0 {
@@ -1892,8 +1913,8 @@ impl OscState {
             };
             let mut s = match pos {
                 Some(pos) => {
-                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
-                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0], &params.remap);
+                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1], &params.remap);
                     let dry = read(rp + pd);
                     let s = if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
                         let opp = read(opposite_pos(rp, lo, hi) + pd);
@@ -2060,8 +2081,8 @@ impl OscState {
                 });
                 let (lo, hi) = looping.map_or((start as f64, end as f64), |(a, b)| (a as f64, b as f64));
                 let pos = layer.pos[v];
-                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
-                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0], &params.remap);
+                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1], &params.remap);
                 let rp = rp.clamp(start as f64, (end - 1) as f64);
                 let last = (end - 1) as i64;
                 // Past the zone's end a loop reaching it continues from its start; otherwise the frames read on
@@ -2405,8 +2426,8 @@ impl OscState {
             let w1v = spread_amt(w1, g.u, params.uni_warp1);
             let w2v = spread_amt(w2, g.u, params.uni_warp2);
             let (lo, hi) = looping.unwrap_or((start, end));
-            let mut rp = warp_pos(g.pos, lo, hi, params.warp1_mode, w1v, xm[0]);
-            rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+            let mut rp = warp_pos(g.pos, lo, hi, params.warp1_mode, w1v, xm[0], &params.remap);
+            rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1], &params.remap);
             let ratio = (g.rate * fm * buf_len) as f32;
             let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
             let read = |p: f64| match &xfade {
@@ -2550,8 +2571,8 @@ impl OscState {
             self.phases[v] = (raw_p + freqs[v] / sample_rate).rem_euclid(1.0);
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, xm[0]);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, xm[1]);
+            let p1 = phase_warp(raw_p, params.warp1_mode, w1v, xm[0], &params.remap);
+            let p2 = phase_warp(p1, params.warp2_mode, w2v, xm[1], &params.remap);
             let tab = &self.spec_tab[if shared { 0 } else { v }];
             let x = p2.clamp(0.0, 1.0) * spectral::SPEC_TAB as f32;
             let i = (x as usize).min(spectral::SPEC_TAB - 1);
@@ -2585,6 +2606,7 @@ pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f
     let (m1, m2) = (params.warp1_mode, params.warp2_mode);
     let (a1, a2) = (params.warp1_amt, params.warp2_amt);
     let ws = WarpSet {
+        remap: &params.remap,
         m1,
         a1,
         m2,
@@ -2595,7 +2617,7 @@ pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f
     };
     let bank = wt_lib.view(params.bank);
     let inc = 1.0 / n as f32;
-    let rate = warp_read_rate(m1, a1) * warp_read_rate(m2, a2);
+    let rate = read_rate(m1, a1, &params.remap) * read_rate(m2, a2, &params.remap);
     let smooth = if params.wt_smooth { 1.0 } else { 0.0 };
     let cur = bank.cursor_smooth(params.wt_pos, inc * rate, smooth);
     // Until the audio thread has built the bank's levels (no block has run yet), its full-bandwidth frames
@@ -2768,6 +2790,24 @@ fn warp_read_rate(mode: WarpMode, amt: f32) -> f32 {
     }
 }
 
+/// `apply_phase_warp`, with the drawn remaps read through `remap`.
+#[inline(always)]
+fn phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32, remap: &RemapShape) -> f32 {
+    match mode {
+        WarpMode::Remap1 | WarpMode::Remap2 | WarpMode::Remap4 => remap.warp(p, mode, amt),
+        _ => apply_phase_warp(p, mode, amt, mod_val),
+    }
+}
+
+/// `warp_read_rate`, with the drawn remaps' steepest slope from `remap`.
+#[inline(always)]
+fn read_rate(mode: WarpMode, amt: f32, remap: &RemapShape) -> f32 {
+    match mode {
+        WarpMode::Remap1 | WarpMode::Remap2 | WarpMode::Remap4 => remap.read_rate(amt),
+        _ => warp_read_rate(mode, amt),
+    }
+}
+
 #[inline(always)]
 fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
     match mode {
@@ -2810,7 +2850,7 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
 /// Phase warp of a sample region read as one cycle. Flip and Mirror keep their region laws: Flip
 /// plays the start of the region backwards, Mirror folds it back and forth.
 #[inline(always)]
-fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
+fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32, remap: &RemapShape) -> f32 {
     match mode {
         WarpMode::Flip | WarpMode::Mirror if amt <= 1e-5 => u,
         WarpMode::Flip => {
@@ -2829,20 +2869,21 @@ fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
                 frac
             }
         }
-        _ => apply_phase_warp(u, mode, amt, mod_val),
+        _ => phase_warp(u, mode, amt, mod_val, remap),
     }
 }
 
 /// Maps a source position through the phase-warp law inside `[lo, hi]`.
 #[inline(always)]
-fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) -> f64 {
+#[allow(clippy::too_many_arguments)]
+fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32, remap: &RemapShape) -> f64 {
     let len = hi - lo;
     // Outside the loop (the opening before LOOP START) plays as recorded.
     if len <= 0.0 || !mode.needs_cycle() || pos < lo || pos > hi {
         return pos;
     }
     let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
-    let w = region_warp(u, mode, amt, mod_val);
+    let w = region_warp(u, mode, amt, mod_val, remap);
     // Keep the position bit-exact when the warp is a no-op (the f32 round trip loses precision).
     if w == u {
         pos

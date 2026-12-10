@@ -6,6 +6,7 @@
 use crate::curve_edit::{self, Frame};
 use crate::matrix::{ModCurve, CURVE_FIELDS, CURVE_FIELD_FALL, CURVE_FIELD_RISE};
 use crate::modulation::NUM_MOD_SLOTS;
+use crate::osc::{default_remap_curve, RemapShape};
 use crate::BassSynthEngine;
 
 pub const KEY_VELO: usize = 0;
@@ -13,14 +14,29 @@ pub const KEY_NOTE: usize = 1;
 /// Curve editor targets: 0 VELO, 1 NOTE, then per matrix row its source and its aux curve.
 pub const TARGET_MOD_BASE: usize = 2;
 pub const TARGETS: usize = TARGET_MOD_BASE + 2 * NUM_MOD_SLOTS;
-/// History blobs: the two curves (ModCurve blobs), then [velo legato].
-pub const KEY_BLOBS: usize = 3;
+/// Curve editor targets of the remap curves of OSC A, B and C, apart from the key and matrix targets.
+pub const TARGET_REMAP_BASE: usize = 256;
+pub const REMAP_CURVES: usize = 3;
+/// History blobs: the two curves (ModCurve blobs), then [velo legato], then the remap curves.
+pub const KEY_BLOBS: usize = 3 + REMAP_CURVES;
 const LINE_TAGS: [char; 2] = ['V', 'N'];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyCurves {
     pub curves: [ModCurve; 2],
     pub velo_legato: bool,
+    /// The drawn curve of each oscillator's Remap 1, 2 and 4 warps.
+    pub remap: [ModCurve; REMAP_CURVES],
+}
+
+impl Default for KeyCurves {
+    fn default() -> Self {
+        Self {
+            curves: Default::default(),
+            velo_legato: false,
+            remap: [default_remap_curve(); REMAP_CURVES],
+        }
+    }
 }
 
 impl KeyCurves {
@@ -46,12 +62,23 @@ impl KeyCurves {
         if self.velo_legato {
             out.push_str("KL=1\n");
         }
+        for (o, c) in self.remap.iter().enumerate() {
+            if *c != default_remap_curve() {
+                let _ = writeln!(out, "KR{o}={}", c.to_text());
+            }
+        }
     }
 
     /// A patch line whose key starts with `K` (`key` without it); false for anything else.
     pub fn read_line(&mut self, key: &str, v: &str) -> bool {
         match key.trim() {
             "L" => self.velo_legato = v.trim().parse::<f32>().is_ok_and(|x| x >= 0.5),
+            "R0" | "R1" | "R2" => {
+                let o = key.trim().as_bytes()[1] - b'0';
+                if let Some(c) = ModCurve::from_text(v) {
+                    self.remap[o as usize] = c;
+                }
+            }
             k => {
                 let Some(i) = LINE_TAGS.iter().position(|t| k.len() == 1 && k.starts_with(*t)) else {
                     return false;
@@ -71,6 +98,7 @@ impl KeyCurves {
                 dst[0] = self.velo_legato as u8 as f32;
                 1
             }
+            3..KEY_BLOBS => self.remap[k - 3].write_blob(dst),
             _ => 0,
         }
     }
@@ -83,6 +111,11 @@ impl KeyCurves {
                 }
             }
             2 => self.velo_legato = src.first().is_some_and(|&v| v >= 0.5),
+            3..KEY_BLOBS => {
+                if let Some(c) = ModCurve::from_blob(src) {
+                    self.remap[k - 3] = c;
+                }
+            }
             _ => {}
         }
     }
@@ -102,6 +135,9 @@ impl BassSynthEngine {
     fn edit_curve(&self, target: usize) -> Option<ModCurve> {
         match target {
             KEY_VELO | KEY_NOTE => Some(self.key_curves.curves[target]),
+            t if (TARGET_REMAP_BASE..TARGET_REMAP_BASE + REMAP_CURVES).contains(&t) => {
+                Some(self.key_curves.remap[t - TARGET_REMAP_BASE])
+            }
             t if t < TARGETS => {
                 let s = t - TARGET_MOD_BASE;
                 Some(self.mod_curves[s / 2][s % 2])
@@ -113,6 +149,10 @@ impl BassSynthEngine {
     fn put_curve(&mut self, target: usize, c: ModCurve) -> bool {
         match target {
             KEY_VELO | KEY_NOTE => self.key_curves.curves[target] = c,
+            t if (TARGET_REMAP_BASE..TARGET_REMAP_BASE + REMAP_CURVES).contains(&t) => {
+                self.key_curves.remap[t - TARGET_REMAP_BASE] = c;
+                self.sync_remap();
+            }
             t if t < TARGETS => {
                 if self.mod_locked {
                     return false;
@@ -185,6 +225,15 @@ impl BassSynthEngine {
             .map_or_else(String::new, |c| {
                 curve_edit::field_text(field, c.field(field), c.delay_sync)
             })
+    }
+
+    /// Bakes each oscillator's remap curve into its params when the curve changed.
+    pub(crate) fn sync_remap(&mut self) {
+        for (p, c) in self.osc_params.iter_mut().zip(&self.key_curves.remap) {
+            if p.remap.src != *c {
+                p.remap = RemapShape::from_curve(c);
+            }
+        }
     }
 
     pub fn set_velo_legato(&mut self, on: bool) {
@@ -307,6 +356,50 @@ mod tests {
         g.key_curves = e.key_curves;
         g.apply_preset(0);
         assert_eq!(g.key_curves, KeyCurves::default(), "a preset starts from the diagonals");
+    }
+
+    fn remap_render(e: &mut BassSynthEngine, mode: f32, amt: f32) -> Vec<f32> {
+        e.set_param(crate::param_ids::param::OSC_A_PHASE_RAND, 0.0);
+        e.set_param(crate::param_ids::param::OSC_A_WARP1_MODE, mode);
+        e.set_param(crate::param_ids::param::OSC_A_WARP1_AMT, amt);
+        e.note_on(45, 0.8);
+        render(e, 4096)
+    }
+
+    #[test]
+    fn remap_warps_read_the_oscillators_drawn_curve() {
+        let diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max);
+        for mode in [34.0, 35.0, 36.0] {
+            let dry = remap_render(&mut BassSynthEngine::new(48_000.0), mode, 0.0);
+            let drawn = remap_render(&mut BassSynthEngine::new(48_000.0), mode, 1.0);
+            assert!(
+                diff(&dry, &drawn) > 0.05,
+                "mode {mode} changes the sound with the default curve"
+            );
+            let mut e = BassSynthEngine::new(48_000.0);
+            e.curve_gesture(TARGET_REMAP_BASE, GESTURE_INIT, 0.0, 0.0, 100.0, 100.0, 0);
+            assert!(curve_edit::is_identity(&e.key_curves.remap[0]));
+            let flat = remap_render(&mut e, mode, 1.0);
+            assert!(diff(&dry, &flat) < 1e-3, "mode {mode} with the diagonal plays dry");
+        }
+    }
+
+    #[test]
+    fn remap_curves_roundtrip_in_a_patch_and_history() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        let mut s = String::new();
+        e.key_curves.write_lines(&mut s);
+        assert!(s.is_empty(), "default remap curves write nothing");
+        e.key_curves.remap[2] = ModCurve::from_points(&[(0.0, 1.0, 0.0), (0.3, 0.1, 0.5), (1.0, 0.6, 0.0)]);
+        let text = e.export_patch();
+        let mut f = BassSynthEngine::new(48_000.0);
+        assert!(f.import_patch(&text));
+        assert_eq!(f.key_curves.remap, e.key_curves.remap);
+        let mut buf = [0.0_f32; 256];
+        let n = e.key_curves.write_blob(5, &mut buf);
+        let mut g = KeyCurves::default();
+        g.read_blob(5, &buf[..n]);
+        assert_eq!(g.remap[2], e.key_curves.remap[2]);
     }
 
     #[test]

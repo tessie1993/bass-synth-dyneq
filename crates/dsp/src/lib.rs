@@ -2082,6 +2082,7 @@ impl BassSynthEngine {
     }
 
     fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        self.sync_remap();
         if self.conv.inline {
             self.conv_service_inline();
         }
@@ -3744,7 +3745,11 @@ impl BassSynthEngine {
             out.fill(0.0);
             return 0;
         };
-        osc::cycle_preview(p, &self.wt_lib, out);
+        let mut p = *p;
+        if let Some(c) = self.key_curves.remap.get(o).filter(|c| **c != p.remap.src) {
+            p.remap = osc::RemapShape::from_curve(c);
+        }
+        osc::cycle_preview(&p, &self.wt_lib, out);
         self.osc_phase_mark(o, out.len())
     }
 
