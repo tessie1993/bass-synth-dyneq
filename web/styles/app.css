@@ -4726,3 +4726,8 @@ body {
 @media (min-width: 1800px) {
   .brand-badge > .kb-oct-badge, .brand-badge > .build-stamp { display: block; }
 }
+/* desktop: the MOD source tab floats at the right end of the keyboard dock; keep the dock's own buttons clear of it */
+@media (min-width: 1100px) {
+  .kb-dock .kb-piano-grp { right: 70px; }
+  .kb-dock .kb-keys-outer { margin-right: 184px; }
+}
