@@ -173,16 +173,19 @@ export function createSeqContext(parent, host, kit) {
   };
   // Gives every Rust parameter named `prefix`... that the page has not placed yet a control in the pane
   // whose key prefix matches first (`routes`: [key prefix, pane]); panes left empty stay hidden.
-  const dropIns = (prefix, routes, color) => {
+  // `paneOf(id)`, when given, picks the pane instead of the key prefixes.
+  const dropIns = (prefix, routes, color, paneOf) => {
     Object.keys(SEQ_ID).forEach((key) => {
       const id = SEQ_ID[key];
       const meta = PARAM_META[id];
       if (!key.startsWith(prefix + '_') || /_(ON|SLOT|PLAY|BASE|NOTES)$/.test(key) || placed.has(id) || !meta) return;
       const word = prefix[0] + prefix.slice(1).toLowerCase() + ' ';
       if (!meta.name.startsWith(word)) return;
-      const route = routes.find(([p]) => key.startsWith(p));
-      const ctl = route && auto(id, meta.name.slice(word.length).toUpperCase(), color);
-      if (ctl) route[1].body.appendChild(ctl);
+      const route = paneOf ? [key, paneOf(id)] : routes.find(([p]) => key.startsWith(p));
+      const ctl = route && route[1] && auto(id, meta.name.slice(word.length).toUpperCase(), color);
+      if (!ctl) return;
+      ctl.dataset.param = String(id);
+      route[1].body.appendChild(ctl);
     });
     routes.forEach(([, p]) => (p.el.hidden = !p.body.children.length));
   };
@@ -249,6 +252,7 @@ export function createSeqContext(parent, host, kit) {
   root.dataset.mode = 'clip';
   root.setAttribute('aria-label', 'Clip and arpeggiator');
   const head = seqEl('div', 's2-panel-head sq-head');
+  // The page names the module it shows with its enable LED; the nav tabs pick the module (one entry each).
   const tabBtns = {};
   const mkTab = (mode, label, onId) => {
     const w = seqEl('div', 'sq-tab sq-tab-' + mode);
@@ -260,8 +264,7 @@ export function createSeqContext(parent, host, kit) {
       led.setAttribute('aria-pressed', on ? 'true' : 'false');
       w.classList.toggle('is-enabled', on);
     });
-    const b = seqBtn('sq-tab-btn', label, `${label} page`);
-    b.addEventListener('click', () => showMode(mode));
+    const b = seqEl('span', 'sq-tab-btn', label);
     w.appendChild(led);
     w.appendChild(b);
     head.appendChild(w);
@@ -320,7 +323,7 @@ export function createSeqContext(parent, host, kit) {
     Object.keys(tabBtns).forEach((k) => {
       const on = k === root.dataset.mode;
       tabBtns[k].classList.toggle('is-active', on);
-      tabBtns[k].querySelector('.sq-tab-btn').setAttribute('aria-current', on ? 'page' : 'false');
+      tabBtns[k].hidden = !on;
     });
     syncMods();
     fitStage();

@@ -180,6 +180,29 @@ impl ArpGraph {
         }
     }
 
+    /// One forwarded event on the accent lane, a strip under the graph as wide as it (`w` pixels): a double
+    /// click or double tap at `px` toggles the accent of the events sounding at that time, all on when any
+    /// is off. -1 nothing taken, 1 the pattern changed.
+    pub fn accent_gesture(&mut self, p: &mut ArpPattern, kind: u32, px: f32, w: f32) -> i32 {
+        if kind != GESTURE_DOUBLE {
+            return -1;
+        }
+        let g = Grid::of(p, w, 1.0);
+        let (t, _) = g.at(px, 0.0, false);
+        let hit: Vec<usize> = (0..PAT_NOTES)
+            .filter(|&i| {
+                let n = p.notes[i];
+                n.len > 0 && (n.start as i32..n.start as i32 + n.len as i32).contains(&t)
+            })
+            .collect();
+        if hit.is_empty() {
+            return -1;
+        }
+        let on = hit.iter().any(|&i| !p.notes[i].accent);
+        hit.iter().for_each(|&i| p.notes[i].accent = on);
+        1
+    }
+
     /// What the graph draws on a `w` x `h` canvas, into `out`: `VIEW_HEAD` header, the grid lines
     /// (`LINE_STRIDE` each), the notes (`NOTE_STRIDE` each). Returns the length, 0 when `out` is too short.
     pub fn view(&self, p: &ArpPattern, w: f32, h: f32, out: &mut [f32]) -> usize {
@@ -250,6 +273,18 @@ impl BassSynthEngine {
         }
         let mut g = self.arp_graph;
         let r = g.gesture(&mut self.arp_params.pat, kind, px, py, w, h, flags);
+        self.arp_graph = g;
+        r
+    }
+
+    /// A pointer event on the accent lane under the pattern graph (`ArpGraph::accent_gesture`); -1 while the
+    /// SHAPE is not Pattern.
+    pub fn arp_accent_gesture(&mut self, kind: u32, px: f32, w: f32) -> i32 {
+        if !self.arp_graph_on() {
+            return -1;
+        }
+        let mut g = self.arp_graph;
+        let r = g.accent_gesture(&mut self.arp_params.pat, kind, px, w);
         self.arp_graph = g;
         r
     }
@@ -364,5 +399,42 @@ mod tests {
         let (x, y) = (out[first] + 1.0, out[first + 1] + 1.0);
         assert_eq!(e.arp_graph_gesture(GESTURE_DOUBLE, x, y, W, H, 0), 1);
         assert_eq!(e.get_param(5100), 0.0, "the note parameter follows the edit");
+    }
+
+    #[test]
+    fn a_double_tap_on_the_accent_lane_toggles_the_accent_of_the_events_at_that_time() {
+        let mut a = ArpGraph::default();
+        let mut p = empty();
+        p.notes[0] = PatNote::new(4, 4, 1, false);
+        p.notes[1] = PatNote::new(6, 2, 3, true);
+        p.notes[2] = PatNote::new(12, 2, 2, false);
+        let x = |t: i32| px(t, 1).0;
+        assert_eq!(
+            a.accent_gesture(&mut p, GESTURE_DOWN, x(6), W),
+            -1,
+            "a single press does nothing"
+        );
+        assert_eq!(a.accent_gesture(&mut p, GESTURE_DOUBLE, x(6), W), 1);
+        assert!(p.notes[0].accent && p.notes[1].accent, "any off: all on");
+        assert!(!p.notes[2].accent, "a later event keeps its accent");
+        assert_eq!(a.accent_gesture(&mut p, GESTURE_DOUBLE, x(7), W), 1);
+        assert!(!p.notes[0].accent && !p.notes[1].accent, "all on: all off");
+        assert_eq!(a.accent_gesture(&mut p, GESTURE_DOUBLE, x(4), W), 1);
+        assert!(
+            p.notes[0].accent && !p.notes[1].accent,
+            "only the events sounding at the tap"
+        );
+        assert_eq!(a.accent_gesture(&mut p, GESTURE_DOUBLE, x(20), W), -1, "no event there");
+    }
+
+    #[test]
+    fn the_accent_lane_takes_touch_only_under_the_pattern_shape() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(1900, 0.0);
+        assert_eq!(e.arp_accent_gesture(GESTURE_DOUBLE, 1.0, W), -1);
+        e.set_param(1900, SHAPE_PATTERN as f32);
+        let before = e.get_param(5100);
+        assert_eq!(e.arp_accent_gesture(GESTURE_DOUBLE, 1.0, W), 1);
+        assert_ne!(e.get_param(5100), before, "the note parameter follows the accent");
     }
 }

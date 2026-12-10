@@ -675,7 +675,7 @@ export function mountClipUi(ctx) {
 
     const audible = () => {
       const st = host.getStatus ? host.getStatus() : null;
-      return gp(SEQ_ID.CLIP_PLAY) < 0.5 && gp(SEQ_ID.CLIP_KB_SPAN) < 0.5 && !!(st && st.running);
+      return !!sq('seq_clip_audible', gp(SEQ_ID.CLIP_PLAY), gp(SEQ_ID.CLIP_KB_SPAN), st && st.running ? 1 : 0);
     };
     // Carries out what the roll asks for after a pointer call.
     function act(fx, id) {
@@ -834,14 +834,9 @@ export function mountClipUi(ctx) {
       o.value = String(i);
       sel.appendChild(o);
     });
-  const keySel = seqEl('select', 's2-select sq-sel sq-mt-key');
-  keySel.setAttribute('aria-label', 'Key');
-  optionList(keySel, NOTE_CLASS_NAMES);
-  const scaleSel = seqEl('select', 's2-select sq-sel sq-mt-scale');
-  scaleSel.setAttribute('aria-label', 'Scale');
-  optionList(scaleSel, host.scaleList().map((s) => s.name));
-  mtRow1.appendChild(field('KEY', keySel));
-  mtRow1.appendChild(field('SCALE', scaleSel));
+  // The one KEY / SCALE: the keyboard's, shared by the keys, the clip and the arp
+  mtRow1.appendChild(field('KEY', pSel(SEQ_ID.KB_KEY, NOTE_CLASS_NAMES, 'Key', 'sq-mt-key')));
+  mtRow1.appendChild(field('SCALE', pSel(SEQ_ID.KB_SCALE, host.scaleList().map((s) => s.name), 'Scale', 'sq-mt-scale')));
   const toolSel = seqEl('select', 's2-select sq-sel sq-mt-tool');
   toolSel.setAttribute('aria-label', 'MIDI tool');
   let og = null;
@@ -923,8 +918,6 @@ export function mountClipUi(ctx) {
     });
   }
   function syncMt() {
-    keySel.value = String(sqState(SEQ_CLIP, 4));
-    scaleSel.value = String(sqState(SEQ_CLIP, 5));
     toolSel.value = String(sq('mt_tool', -1));
     seedBtn.textContent = 'SEED ' + sq('mt_seed', 0, 0);
     mtTarget.textContent = sqText('mt_status');
@@ -932,14 +925,6 @@ export function mountClipUi(ctx) {
     keepBtn.disabled = !preview;
     revertBtn.disabled = !preview;
   }
-  const setKey = (which, sel) => () => {
-    sqSet(SEQ_CLIP, which, Number(sel.value));
-    save();
-    mtRun(true);
-    roll.draw();
-  };
-  keySel.addEventListener('change', setKey(4, keySel));
-  scaleSel.addEventListener('change', setKey(5, scaleSel));
   toolSel.addEventListener('change', () => {
     sq('mt_tool', Number(toolSel.value));
     buildParams();
@@ -1040,6 +1025,15 @@ export function mountClipUi(ctx) {
   buildParams();
   setTool(sq('roll_tool', -1));
   syncMt();
+  // The roll's scale rows and the MIDI tools follow the one KEY / SCALE (the keyboard's).
+  const followKey = () => {
+    sqSet(SEQ_CLIP, 4, gp(SEQ_ID.KB_KEY));
+    sqSet(SEQ_CLIP, 5, gp(SEQ_ID.KB_SCALE));
+    mtRun(true);
+    roll.draw();
+  };
+  reg(SEQ_ID.KB_KEY, followKey);
+  reg(SEQ_ID.KB_SCALE, followKey);
 
   function exportMidi() {
     const n = sq('seq_clip_export_midi', gp(PARAM_ID.BPM));

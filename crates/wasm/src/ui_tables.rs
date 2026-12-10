@@ -242,7 +242,8 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(named("DISPLAY_STYLE", &ov::STYLES))
         .chain(named("POINTER", &ov::POINTERS))
         .chain(named("GESTURE", &ov::GESTURES))
-        .chain(named("WTE_TEXT", &ov::WTE_TEXTS));
+        .chain(named("WTE_TEXT", &ov::WTE_TEXTS))
+        .chain(named("ARP_PANE", &crate::seq_text::ARP_PANES));
     use bass_synth_dsp::curve_edit as ce;
     use bass_synth_dsp::matrix as mx;
     let curve = [
@@ -413,6 +414,8 @@ mod tests {
         assert_eq!(code("CURVE_GESTURE", "init"), bass_synth_dsp::curve_edit::GESTURE_INIT);
         assert_eq!(code("CURVE_FIELD", "sync"), 5);
         assert_eq!(code("CURVE_TARGET", "note"), 1);
+        assert_eq!(code("ARP_PANE", "editor"), crate::seq_text::ARP_PANE_EDITOR);
+        assert_eq!(code("ARP_PANE", "more"), crate::seq_text::ARP_PANE_MORE);
         assert_eq!(
             code("PARAM_KIND", "bool"),
             bass_synth_dsp::param_meta::Kind::Bool as u32

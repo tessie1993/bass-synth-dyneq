@@ -979,6 +979,12 @@ export class WebAudioHost {
     else this._call([mark, g, push]);
   }
 
+  // A double click or tap (CURVE_GESTURE.double) at x on the accent lane, w pixels wide, under the arp graph.
+  arpAccentGesture(kind, x, w) {
+    const g = _aeCall('engine_arp_accent_gesture', [kind, x, w], { need: true });
+    this._call([_aeCall('hist_mark', ['E']), g, _aeCall('hist_push_mark')]);
+  }
+
   arpGraphOn() {
     return !!this._num('engine_arp_graph_on', [], 0);
   }
