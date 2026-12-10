@@ -989,7 +989,7 @@ pub struct BassSynthEngine {
     /// TRIGGER MODE: 0 Mono (one clip plays at a time), 1 Poly.
     clip_trigger: u8,
     /// Players of the other clip slots, with the slot settings they play by; entry `clip_slot` is idle.
-    clip_rack: [Clip; seqbank::SLOTS],
+    clip_rack: Box<[Clip; seqbank::SLOTS]>,
     clip_rack_params: [ClipParams; seqbank::SLOTS],
     /// The rack entry holds the slot's notes (written by the host or kept from the selected slot).
     clip_rack_ok: [bool; seqbank::SLOTS],
@@ -1173,7 +1173,7 @@ impl BassSynthEngine {
             },
             clip_slot: 0,
             clip_trigger: 0,
-            clip_rack: [Clip::default(); seqbank::SLOTS],
+            clip_rack: Box::new([Clip::default(); seqbank::SLOTS]),
             clip_rack_params: [ClipParams::default(); seqbank::SLOTS],
             clip_rack_ok: [false; seqbank::SLOTS],
             clip_held: [0; 128],
@@ -2083,7 +2083,7 @@ impl BassSynthEngine {
             }
         }
         self.clip.panic();
-        for c in &mut self.clip_rack {
+        for c in self.clip_rack.iter_mut() {
             c.panic();
         }
         self.clip_held = [0; 128];
