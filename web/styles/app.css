@@ -2621,7 +2621,7 @@ input {
 .sq-root canvas:focus-visible, .sq-slot-main:focus-visible, .sq-slot-play:focus-visible, .sq-insp-tab:focus-visible, .sq-seg-btn:focus-visible, .sq-pane-title:focus-visible { outline-offset: -2px; }
 .sq-head { gap: 8px; flex-wrap: nowrap; }
 .sq-tab { display: flex; align-items: center; gap: 2px; padding: 0 12px 0 3px; border: 1px solid var(--sq-line); border-radius: 4px; background: var(--ng-surface-1); }
-.sq-tab-btn { background: none; border: 0; padding: 0; color: var(--text-muted); font-weight: 800; font-size: 12px; letter-spacing: 0.08em; min-height: 26px; min-width: 44px; text-align: left; cursor: pointer; }
+.sq-tab-btn { display: flex; align-items: center; background: none; border: 0; padding: 0; color: var(--text-muted); font-weight: 800; font-size: 12px; letter-spacing: 0.08em; min-height: 26px; min-width: 44px; text-align: left; }
 .sq-tab.is-active { background: var(--sq-acc-bg); border-color: var(--sq-acc); }
 .sq-tab.is-active .sq-tab-btn { color: var(--text-primary); }
 .sq-tab .sq-led { position: relative; width: var(--sq-hit); height: var(--sq-hit); min-width: var(--sq-hit); border: 0; border-radius: 4px; background: none; box-shadow: none; }
