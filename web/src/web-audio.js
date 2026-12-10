@@ -474,8 +474,9 @@ export class WebAudioHost {
     return this.getStatus();
   }
 
-  // Asks for the LFO views and shape matches in the same message as the lists, so the panels mount with them.
+  // Asks for the LFO tabs, views and shape matches in the same message as the lists, so the panels mount with them.
   _prefetchViews() {
+    this.lfoAssignments();
     for (let l = 0; l < NUM_LFOS; l++) {
       this.lfoView(l, 16);
       this.lfoFactoryMatch(l);
