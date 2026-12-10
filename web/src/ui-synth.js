@@ -1740,15 +1740,34 @@ export function mountSynthUi(container, host) {
     const warpRow = document.createElement('div');
     warpRow.className = 's2-warp-row';
 
-    const w1Box = document.createElement('div');
-    w1Box.className = 's2-warp-slot';
-    w1Box.appendChild(makeSelect(pW1Mode, WARP_MODE_NAMES, 's2-warp-sel'));
-    mountParamKnob(w1Box, pW1Amt, { label: 'WARP 1', size: 38, color: UI_THEME.sigHi });
-
-    const w2Box = document.createElement('div');
-    w2Box.className = 's2-warp-slot';
-    w2Box.appendChild(makeSelect(pW2Mode, WARP_MODE_NAMES, 's2-warp-sel'));
-    mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: UI_THEME.sigHi });
+    // A warp slot on Remap 1, 2 or 4 shows a pencil that opens the oscillator's remap curve (Rust names the target)
+    const remapPens = [];
+    const warpSlot = (pModeId, pAmtId, name) => {
+      const box = popEl('div', 's2-warp-slot');
+      const head = popEl('div', 's2-warp-head');
+      head.appendChild(makeSelect(pModeId, WARP_MODE_NAMES, 's2-warp-sel'));
+      const pen = popEl('button', 's2-mini-btn s2-remap-pen', '✎');
+      pen.title = 'Draw the remap curve';
+      pen.setAttribute('aria-label', `OSC ${'ABC'[o]} ${name} remap curve`);
+      pen.setAttribute('aria-haspopup', 'dialog');
+      const slot = remapPens.length;
+      pen.addEventListener('click', () => openRemapCurve(o, host.oscRemapTarget(o, slot), pen));
+      head.appendChild(pen);
+      remapPens.push(pen);
+      box.appendChild(head);
+      mountParamKnob(box, pAmtId, { label: name, size: 38, color: UI_THEME.sigHi });
+      return box;
+    };
+    const w1Box = warpSlot(pW1Mode, pW1Amt, 'WARP 1');
+    const w2Box = warpSlot(pW2Mode, pW2Amt, 'WARP 2');
+    const syncRemapPens = () => {
+      remapPens.forEach((pen, slot) => {
+        pen.hidden = host.oscRemapTarget(o, slot) < 0;
+      });
+    };
+    [pW1Mode, pW2Mode].forEach((id) => registerSync(id, syncRemapPens));
+    oscDisplays.push(syncRemapPens);
+    syncRemapPens();
 
     // SWAP WARPS and the Sync softness fader (shown while a slot is on Sync, as Rust decides)
     const midBox = document.createElement('div');
@@ -2381,70 +2400,39 @@ export function mountSynthUi(container, host) {
   modRow.appendChild(voiceCard);
   drawLfoCanvas();
 
-  // VELO / NOTE response curves: the Rust engine edits and draws them (crates/dsp/src/key_curves.rs)
-  let keyCurvesOverlay = null;
-  function openKeyCurves() {
-    if (keyCurvesOverlay) keyCurvesOverlay.close();
+  // A curve editor in an overlay with INIT GRAPH and DONE; the Rust engine edits and draws the curve
+  // (crates/dsp/src/key_curves.rs). fill(editor, bar, tools) adds the editor's own controls and returns what to
+  // run on each new Rust view.
+  let curveOverlay = null;
+  function openCurveOverlay({ title, target, label, initTitle, back, fill }) {
+    if (curveOverlay) curveOverlay.close();
     const ov = popEl('div', 's2-overlay');
     const box = popEl('div', 's2-overlay-box s2-keycurve');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', title);
     const head = popEl('div', 's2-panel-head');
-    head.appendChild(popEl('span', 's2-panel-title', 'KEY CURVES'));
+    head.appendChild(popEl('span', 's2-panel-title', title));
     box.appendChild(head);
-    const bar = document.createElement('div');
-    bar.className = 's2-keycurve-bar';
+    const bar = popEl('div', 's2-keycurve-bar');
     box.appendChild(bar);
-    const tabs = [['VELO', CURVE_TARGET.velo, 'Velocity response'], ['NOTE', CURVE_TARGET.note, 'Note number response']].map(([text, t, title]) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 's2-toggle is-cyan s2-keycurve-tab';
-      b.textContent = text;
-      b.title = title;
-      b.addEventListener('click', () => {
-        editor.setTarget(t);
-        sync();
-      });
-      bar.appendChild(b);
-      return [b, t];
-    });
-    const editor = mountCurveEditor(box, host, CURVE_TARGET.velo, { label: 'Response curve: double-click adds or removes a point, drag a point or the middle of a segment, Alt bends every segment' });
-    const tools = document.createElement('div');
-    tools.className = 's2-keycurve-bar';
+    const editor = mountCurveEditor(box, host, target, { label });
+    const tools = popEl('div', 's2-keycurve-bar');
     box.appendChild(tools);
-    const initBtn = document.createElement('button');
-    initBtn.type = 'button';
-    initBtn.className = 's2-toggle';
-    initBtn.textContent = 'INIT GRAPH';
-    initBtn.title = 'Back to the straight diagonal';
+    const initBtn = popEl('button', 's2-toggle', 'INIT GRAPH');
+    initBtn.title = initTitle;
     initBtn.addEventListener('click', () => editor.init());
     tools.appendChild(initBtn);
-    const legBtn = document.createElement('button');
-    legBtn.type = 'button';
-    legBtn.className = 's2-toggle is-cyan';
-    legBtn.textContent = 'VELO LEGATO';
-    legBtn.title = 'On overlapping mono notes the VELO source glides to the new velocity over the PORTA time';
-    legBtn.addEventListener('click', () => host.setVeloLegato(!host.veloLegato()));
-    tools.appendChild(legBtn);
-    function sync() {
-      tabs.forEach(([b, t]) => {
-        const on = editor.target() === t;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
-      const on = host.veloLegato();
-      legBtn.classList.toggle('is-active', on);
-      legBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      legBtn.hidden = editor.target() !== CURVE_TARGET.velo;
-    }
+    const sync = fill ? fill(editor, bar, tools) : null;
     const doneBtn = popEl('button', 's2-toggle s2-map-done', 'DONE');
     doneBtn.title = 'Close the curve editor';
     tools.appendChild(doneBtn);
-    const subs = [host.on('view', sync), host.on('refresh', sync)];
+    const subs = sync ? [host.on('view', sync), host.on('refresh', sync)] : [];
     const close = () => {
       subs.forEach((off) => off());
       editor.destroy();
       ov.remove();
-      keyCurvesOverlay = null;
-      curvesBtn.focus();
+      curveOverlay = null;
+      back.focus();
     };
     doneBtn.addEventListener('click', close);
     ov.addEventListener('click', (e) => {
@@ -2455,10 +2443,63 @@ export function mountSynthUi(container, host) {
     });
     ov.appendChild(box);
     document.body.appendChild(ov);
-    keyCurvesOverlay = { close };
-    sync();
+    curveOverlay = { close };
+    if (sync) sync();
     editor.draw();
     doneBtn.focus();
+  }
+
+  const CURVE_HELP = 'double-click adds or removes a point, drag a point or the middle of a segment, Alt bends every segment';
+
+  // VELO / NOTE response curves
+  function openKeyCurves() {
+    openCurveOverlay({
+      title: 'KEY CURVES',
+      target: CURVE_TARGET.velo,
+      label: `Response curve: ${CURVE_HELP}`,
+      initTitle: 'Back to the straight diagonal',
+      back: curvesBtn,
+      fill(editor, bar, tools) {
+        const tabs = [['VELO', CURVE_TARGET.velo, 'Velocity response'], ['NOTE', CURVE_TARGET.note, 'Note number response']].map(([text, t, title]) => {
+          const b = popEl('button', 's2-toggle is-cyan s2-keycurve-tab', text);
+          b.title = title;
+          b.addEventListener('click', () => {
+            editor.setTarget(t);
+            sync();
+          });
+          bar.appendChild(b);
+          return [b, t];
+        });
+        const legBtn = popEl('button', 's2-toggle is-cyan', 'VELO LEGATO');
+        legBtn.title = 'On overlapping mono notes the VELO source glides to the new velocity over the PORTA time';
+        legBtn.addEventListener('click', () => host.setVeloLegato(!host.veloLegato()));
+        tools.appendChild(legBtn);
+        function sync() {
+          tabs.forEach(([b, t]) => {
+            const on = editor.target() === t;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+          });
+          const on = host.veloLegato();
+          legBtn.classList.toggle('is-active', on);
+          legBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+          legBtn.hidden = editor.target() !== CURVE_TARGET.velo;
+        }
+        return sync;
+      },
+    });
+  }
+
+  // The remap curve of oscillator `o` that its Remap 1, 2 and 4 warps read; `target` comes from the Rust engine
+  function openRemapCurve(o, target, back) {
+    if (target < 0) return;
+    openCurveOverlay({
+      title: `OSC ${'ABC'[o]} · REMAP CURVE`,
+      target,
+      label: `Remap curve, phase in along the bottom, read phase up the side: ${CURVE_HELP}`,
+      initTitle: 'Back to the straight diagonal: the remap plays the cycle unchanged',
+      back,
+    });
   }
 
   // --- WAVETABLE EDITOR OF THE USER WAVETABLE (the Rust side holds it: rustWte) ---

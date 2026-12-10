@@ -1,5 +1,6 @@
-//! Curve editors: the VELO and NOTE response curves and a matrix row's custom curve
-//! (crates/dsp/src/curve_edit.rs, key_curves.rs). Targets: 0 VELO, 1 NOTE, 2 + 2 x row + (1 for the aux curve).
+//! Curve editors: the VELO and NOTE response curves, a matrix row's custom curve and each oscillator's remap
+//! curve (crates/dsp/src/curve_edit.rs, key_curves.rs). Targets: 0 VELO, 1 NOTE, 2 + 2 x row + (1 for the aux
+//! curve), 256 + oscillator.
 
 use crate::{write_text, WasmHost};
 
@@ -97,6 +98,16 @@ pub extern "C" fn engine_curve_target_of_row(slot: u32, aux: u32) -> u32 {
     (bass_synth_dsp::key_curves::TARGET_MOD_BASE as u32) + 2 * slot + (aux != 0) as u32
 }
 
+/// The curve editor target of oscillator `osc`'s remap curve while its warp `slot` (0 or 1) is on Remap 1, 2 or
+/// 4; -1 otherwise.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_remap_target(ptr: *const WasmHost, osc: u32, slot: u32) -> i32 {
+    (*ptr)
+        .engine
+        .remap_target(osc as usize, slot as usize)
+        .map_or(-1, |t| t as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +134,22 @@ mod tests {
             assert_eq!(engine_curve_fields(e, t), 12);
             assert!(engine_curve_field_text(e, t, 1) > 0);
             assert_eq!(engine_curve_field_set(e, 0, 1, 0.5), 0);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn a_remap_warp_slot_gives_the_curve_target_its_editor_draws() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            assert_eq!(engine_osc_remap_target(e, 2, 1), -1);
+            crate::engine_set_param(e, 155, 36.0);
+            let t = engine_osc_remap_target(e, 2, 1);
+            assert_eq!(t, bass_synth_dsp::key_curves::TARGET_REMAP_BASE as i32 + 2);
+            assert_eq!(engine_osc_remap_target(e, 2, 0), -1);
+            assert!(engine_curve_view(e, t as u32, 200.0, 120.0) > 0);
+            let (px, py) = bass_synth_dsp::curve_edit::Frame::new(200.0, 120.0).px(0.8, 0.3);
+            assert_eq!(engine_curve_gesture(e, t as u32, 3, px, py, 200.0, 120.0, 0), 1);
             engine_destroy(e);
         }
     }

@@ -373,4 +373,17 @@ mod tests {
         let items = crate::osc_panel::osc_panel_layout(1, 2) as usize;
         assert_eq!(text.matches("\"pane\":").count(), items);
     }
+
+    #[test]
+    fn the_spectral_panel_carries_the_band_knobs_and_smooth() {
+        let text = shell_text(osc_panel_json(0, 3));
+        for (id, label) in [(5764, "LO"), (5765, "HI"), (5766, "SMOOTH")] {
+            assert!(
+                text.contains(&format!("\"id\":{id},")) && text.contains(&format!("\"label\":\"{label}\"")),
+                "{label}"
+            );
+        }
+        assert!(text.contains("\"label\":\"BAND\""));
+        assert!(!shell_text(osc_panel_json(0, 2)).contains("\"id\":5764,"));
+    }
 }
