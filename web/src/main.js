@@ -860,8 +860,9 @@ function bootstrapBassSynthApp() {
 
       meterMask.width = meterCellCount();
       let meterLevel = -1;
+      // A frame is drawn when a telemetry message arrived: with nothing new the page asks for no frames at all
       const renderLoop = () => {
-        rafId = requestAnimationFrame(renderLoop);
+        rafId = 0;
         if (document.hidden) return;
         const telemetry = host.getTelemetry();
         if (synthUi && currentView !== 'eq') synthUi.renderFrame(telemetry);
@@ -879,8 +880,13 @@ function bootstrapBassSynthApp() {
           }
         }
       };
+      const frameSoon = () => {
+        if (!rafId) rafId = requestAnimationFrame(renderLoop);
+      };
       if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(renderLoop);
+      rafId = 0;
+      host.on('tick', frameSoon);
+      frameSoon();
     })
     .catch((err) => {
       const msg = err && err.message ? err.message : String(err);

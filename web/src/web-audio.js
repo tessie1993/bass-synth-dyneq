@@ -412,7 +412,7 @@ export class WebAudioHost {
     this._modView = new Float32Array(1);
     this._lfoTraces = new Float32Array(0);
 
-    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw
+    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw; 'tick' on each telemetry message
     this._listeners = {
       param: new Set(),
       preset: new Set(),
@@ -421,6 +421,7 @@ export class WebAudioHost {
       note: new Set(),
       history: new Set(),
       view: new Set(),
+      tick: new Set(),
     };
   }
 
@@ -665,6 +666,7 @@ export class WebAudioHost {
   _onTick(msg) {
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
+    this._emit('tick');
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;

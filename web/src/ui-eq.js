@@ -3450,7 +3450,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const syncAutoEqUi = () => {
     const tel = lastTelemetry || host.getTelemetry?.();
     const maxB = Math.max(1, Math.min(7, Math.round(host.getParam(PID.maxBands))));
-    selMaxBands.value = String(maxB);
+    if (selMaxBands.value !== String(maxB)) selMaxBands.value = String(maxB);
 
     if (tel && tel.length >= TELE.len) {
       const anSrc = tel[TELE.analyzingSource] >= 0.5;
@@ -3472,7 +3472,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       if (hasSrc) statusParts.push('Ref Ready');
       if (hasTgt) statusParts.push('Input Ready');
       if (uploadStatusText) statusParts.push(uploadStatusText);
-      autoEqStatus.textContent = statusParts.join(' · ');
+      setText(autoEqStatus, statusParts.join(' · '));
     }
   };
 
@@ -3510,6 +3510,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     resizeObserver.observe(canvasWrap);
   }
 
+  // Telemetry readouts: a text write re-inserts the text node and lays the panel out again, so only on a change
+  const setText = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
   let eqTick = -1;
   const renderFrame = (telemetry) => {
     const tel = telemetry || host.getTelemetry?.();
@@ -3533,29 +3537,29 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const outR = linToDb(tel[TELE.meterOutR]);
     meterIn.fills[0].style.height = `${dbToPct(inL)}%`;
     meterIn.fills[1].style.height = `${dbToPct(inR)}%`;
-    meterIn.val.textContent = inL <= -60 && inR <= -60 ? '-inf' : Math.max(inL, inR).toFixed(1);
+    setText(meterIn.val, inL <= -60 && inR <= -60 ? '-inf' : Math.max(inL, inR).toFixed(1));
 
     meterOut.fills[0].style.height = `${dbToPct(outL)}%`;
     meterOut.fills[1].style.height = `${dbToPct(outR)}%`;
-    meterOut.val.textContent = outL <= -60 && outR <= -60 ? '-inf' : Math.max(outL, outR).toFixed(1);
+    setText(meterOut.val, outL <= -60 && outR <= -60 ? '-inf' : Math.max(outL, outR).toFixed(1));
 
     const grDb = tel[TELE.totalGr];
     meterGr.fills[0].style.height = `${Math.max(0, Math.min(100, (Math.abs(grDb) / 24) * 100))}%`;
-    meterGr.val.textContent = `${grDb.toFixed(1)}`;
+    setText(meterGr.val, `${grDb.toFixed(1)}`);
 
     // Tracked Pitch readout
     const pitchHz = tel[TELE.pitchHz];
     const pitchText = pitchHz >= 20 ? `${pitchHz.toFixed(1)} Hz (${noteName(pitchHz)})` : '-- Hz';
-    pitchBadge.textContent = `Pitch: ${pitchText}`;
+    setText(pitchBadge, `Pitch: ${pitchText}`);
     if (selectedModIdx !== null) {
-      modTrackedPitchReadout.textContent = `Tracked Pitch: ${pitchText}`;
+      setText(modTrackedPitchReadout, `Tracked Pitch: ${pitchText}`);
     }
 
     // Selected band Detector Level meter
     if (phoneMode || selectedInspectorTab === 'Dynamics') {
       const detDb = tel[TELE.bandDetLevel + selectedBand];
       detMeterFill.style.width = `${dbToPct(detDb)}%`;
-      detMeterBox.valEl.textContent = detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`;
+      setText(detMeterBox.valEl, detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`);
     }
 
     // Auto-EQ recording LEDs & readiness
