@@ -1363,7 +1363,6 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
   });
   body.appendChild(grid);
 
-  const hist = new Float32Array(96);
   let curve = null;
   const sync = () => {
     const md = mode();
@@ -1437,11 +1436,8 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
     g.strokeStyle = color;
     g.lineWidth = 1.5;
     g.beginPath();
+    const hist = tel.subarray(TELE.scHistory + m * TELE.scHistoryLen, TELE.scHistory + (m + 1) * TELE.scHistoryLen);
     const series = md >= 2 && curve ? curve : hist;
-    if (series === hist) {
-      hist.copyWithin(0, 1);
-      hist[hist.length - 1] = gr;
-    }
     for (let i = 0; i < series.length; i++) {
       const x = (i / (series.length - 1)) * w;
       if (i) g.lineTo(x, yOf(series[i]));

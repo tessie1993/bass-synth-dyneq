@@ -60,6 +60,7 @@ pub mod resample;
 pub mod roll;
 pub mod sample_play;
 pub mod sample_read;
+pub mod sc_history;
 pub mod seq_rack;
 pub mod seqapply;
 pub mod seqbank;
@@ -150,7 +151,7 @@ pub const DEFAULT_POLY: usize = 8;
 /// Velocity sensitivity of the amp for presets and patches that do not set one.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
-pub const TELEMETRY_LEN: usize = 911;
+pub const TELEMETRY_LEN: usize = sc_history::TELE_BASE + sc_history::TELE_LEN;
 /// Oscillator playheads (3) then up to `OSC_TELE_GRAINS` grain positions per oscillator.
 pub const OSC_TELE_BASE: usize = 832;
 pub const OSC_TELE_GRAINS: usize = 8;
@@ -2078,6 +2079,7 @@ impl BassSynthEngine {
             self.swap_arp_rack(k, true);
         }
         self.render_block(out_l, out_r);
+        self.sc_history_tick(out_l.len());
         self.eq.analyzer.note_pitch_hz = self.voices.iter().any(|v| v.active).then_some(self.last_pitch_hz);
         if let Some(k) = slot {
             self.swap_arp_rack(k, false);

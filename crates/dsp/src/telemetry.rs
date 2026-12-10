@@ -45,10 +45,12 @@ pub const CLIP_REC: usize = SEPARATE_READY + 1;
 pub const SIDECHAIN: usize = crate::sidechain::SC_TELE_BASE;
 /// Per EQ band: the gain it applies now, its stored gain plus the dynamic gain (dB, within +-24).
 pub const BAND_LIVE_GAIN: usize = 904;
+/// Per FX module: its sidechain gain over the last few seconds (`sc_history`), oldest first.
+pub const SC_HISTORY: usize = crate::sc_history::TELE_BASE;
 pub const LEN: usize = crate::TELEMETRY_LEN;
 
 /// Named offsets for the UI, in buffer order.
-pub const LAYOUT: [(&str, usize); 43] = [
+pub const LAYOUT: [(&str, usize); 45] = [
     ("spectrum", SPECTRUM),
     ("eqStatic", EQ_STATIC),
     ("eqDynamic", EQ_DYNAMIC),
@@ -91,6 +93,8 @@ pub const LAYOUT: [(&str, usize); 43] = [
     ("separateReady", SEPARATE_READY),
     ("sidechain", SIDECHAIN),
     ("bandLiveGain", BAND_LIVE_GAIN),
+    ("scHistory", SC_HISTORY),
+    ("scHistoryLen", crate::sc_history::LEN),
     ("len", LEN),
 ];
 
@@ -104,7 +108,8 @@ mod tests {
         assert!(OSC + 3 + 3 * crate::OSC_TELE_GRAINS <= EQUALIZE_READY);
         assert!(SEPARATE_READY < CLIP_REC && CLIP_REC < SIDECHAIN);
         assert!(SIDECHAIN + 3 * crate::sidechain::SC_MODULES <= BAND_LIVE_GAIN);
-        assert!(BAND_LIVE_GAIN + crate::dynamic_eq::NUM_EQ_BANDS <= LEN);
+        assert!(BAND_LIVE_GAIN + crate::dynamic_eq::NUM_EQ_BANDS <= SC_HISTORY);
+        assert_eq!(SC_HISTORY + crate::sc_history::TELE_LEN, LEN);
         assert!(CLIP_NOTE < OSC);
         let names: Vec<_> = LAYOUT.iter().map(|l| l.0).collect();
         let mut dedup = names.clone();
