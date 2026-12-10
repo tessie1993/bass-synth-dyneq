@@ -3070,6 +3070,8 @@ pub enum NoiseType {
     SubClick = 3,
     /// The loaded noise sample (`NoiseSample`).
     Sample = 4,
+    /// -6 dB an octave above 20 Hz.
+    Brown = 5,
 }
 
 impl NoiseType {
@@ -3079,6 +3081,7 @@ impl NoiseType {
             2 => Self::Crackle,
             3 => Self::SubClick,
             4 => Self::Sample,
+            5 => Self::Brown,
             _ => Self::White,
         }
     }
@@ -3150,6 +3153,9 @@ const PINK_LOW_HZ: f32 = 20.0;
 /// Ratio between successive poles (a zero sits halfway between, in log frequency).
 const PINK_SPACING: f32 = 3.0;
 const PINK_GAIN: f32 = 30.9;
+const BROWN_HZ: f32 = 20.0;
+/// The pink noise's RMS at 48 kHz.
+const BROWN_GAIN: f32 = 61.8;
 
 /// Corner of the one-pole that splits the noise into the COLOR tilt's low and high bands.
 const NOISE_COLOR_PIVOT_HZ: f32 = 1150.0;
@@ -3162,6 +3168,9 @@ pub struct NoiseState {
     pink_sr: f32,
     pink_c: [[f32; 3]; PINK_SECTIONS],
     pink_s: [[f32; 2]; PINK_SECTIONS],
+    /// Brown: the one-pole's state, and its coefficient with the rate it was worked out for.
+    brown: f32,
+    brown_c: (f32, f32),
     lp: f32,
     /// One-pole low band of the COLOR tilt.
     tone: f32,
@@ -3208,6 +3217,16 @@ impl NoiseState {
         }
         // the same loudness at 48 kHz as before; white noise spreads over more Hz at higher rates
         x * PINK_GAIN * (sample_rate / 48_000.0).sqrt()
+    }
+
+    /// White noise through a one-pole at 20 Hz: -6 dB an octave above it at any rate.
+    #[inline(always)]
+    fn brown(&mut self, white: f32, sample_rate: f32) -> f32 {
+        if self.brown_c.0 != sample_rate {
+            self.brown_c = (sample_rate, 1.0 - (-TAU * BROWN_HZ / sample_rate.max(1.0)).exp());
+        }
+        self.brown += self.brown_c.1 * (white - self.brown);
+        self.brown * BROWN_GAIN * (sample_rate / 48_000.0).sqrt()
     }
 
     /// Sample type: looped from a random start (RAND), or once from the start when one-shot;
@@ -3268,6 +3287,7 @@ impl NoiseState {
         let raw = match params.kind {
             NoiseType::White => white,
             NoiseType::Pink => self.pink(white, sample_rate),
+            NoiseType::Brown => self.brown(white, sample_rate),
             NoiseType::Crackle => {
                 if rng.next_f32() < 0.015 {
                     rng.next_bipolar() * 2.5
@@ -5025,6 +5045,23 @@ mod noise_tests {
                 assert!((-3.8..-2.2).contains(&slope), "{sr}: {slope} dB/octave, bands {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn brown_noise_falls_six_db_an_octave_at_the_pink_level() {
+        for sr in [48_000.0, 96_000.0] {
+            let x = noise_at(NoiseType::Brown, 0.5, sr, 1 << 19);
+            let b: Vec<f64> = [100.0, 400.0, 1600.0].iter().map(|&f| band_db(&x, sr, f)).collect();
+            for w in b.windows(2) {
+                let slope = (w[1] - w[0]) / 2.0;
+                assert!((-6.6..-5.4).contains(&slope), "{sr}: {slope} dB/octave, bands {b:?}");
+            }
+            let rms = |v: &[f32]| (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt();
+            let pink = noise_at(NoiseType::Pink, 0.5, sr, 1 << 19);
+            let db = 20.0 * (rms(&x) / rms(&pink)).log10();
+            assert!(db.abs() < 1.5, "{sr}: brown sits {db} dB from pink");
+        }
+        assert_eq!(NoiseType::from_u8(5), NoiseType::Brown);
     }
 
     #[test]
