@@ -43,10 +43,12 @@ pub const SEPARATE_READY: usize = EQUALIZE_READY + 1;
 /// Clip recording phase (`clip_rec::PHASE_*`), between the oscillator and the sidechain blocks.
 pub const CLIP_REC: usize = SEPARATE_READY + 1;
 pub const SIDECHAIN: usize = crate::sidechain::SC_TELE_BASE;
+/// Per EQ band: the gain it applies now, its stored gain plus the dynamic gain (dB, within +-24).
+pub const BAND_LIVE_GAIN: usize = 904;
 pub const LEN: usize = crate::TELEMETRY_LEN;
 
 /// Named offsets for the UI, in buffer order.
-pub const LAYOUT: [(&str, usize); 42] = [
+pub const LAYOUT: [(&str, usize); 43] = [
     ("spectrum", SPECTRUM),
     ("eqStatic", EQ_STATIC),
     ("eqDynamic", EQ_DYNAMIC),
@@ -88,6 +90,7 @@ pub const LAYOUT: [(&str, usize); 42] = [
     ("equalizeReady", EQUALIZE_READY),
     ("separateReady", SEPARATE_READY),
     ("sidechain", SIDECHAIN),
+    ("bandLiveGain", BAND_LIVE_GAIN),
     ("len", LEN),
 ];
 
@@ -100,7 +103,8 @@ mod tests {
         assert!(OSC + 3 + 3 * crate::OSC_TELE_GRAINS <= SIDECHAIN);
         assert!(OSC + 3 + 3 * crate::OSC_TELE_GRAINS <= EQUALIZE_READY);
         assert!(SEPARATE_READY < CLIP_REC && CLIP_REC < SIDECHAIN);
-        assert!(SIDECHAIN + 3 * crate::sidechain::SC_MODULES <= LEN);
+        assert!(SIDECHAIN + 3 * crate::sidechain::SC_MODULES <= BAND_LIVE_GAIN);
+        assert!(BAND_LIVE_GAIN + crate::dynamic_eq::NUM_EQ_BANDS <= LEN);
         assert!(CLIP_NOTE < OSC);
         let names: Vec<_> = LAYOUT.iter().map(|l| l.0).collect();
         let mut dedup = names.clone();
@@ -117,6 +121,14 @@ mod tests {
         e.write_telemetry(&mut t);
         assert_eq!(t[CLIP_NOTE], -1.0);
         assert_eq!(t[ARP_NOTE], -1.0);
+        for b in 0..crate::dynamic_eq::NUM_EQ_BANDS {
+            let want = (e.get_param(500 + 30 * b as u32 + 3) + e.eq.band_dyn_gain_db[b]).clamp(-24.0, 24.0);
+            assert_eq!(t[BAND_LIVE_GAIN + b], want, "band {b}");
+        }
+        e.set_param(500 + 3, 20.0);
+        e.eq.band_dyn_gain_db[0] = 9.0;
+        e.write_telemetry(&mut t);
+        assert_eq!(t[BAND_LIVE_GAIN], 24.0, "the live gain stays within +-24 dB");
         assert_eq!(t[OSC], -1.0);
         assert_eq!(t[SIDECHAIN + 1], -120.0);
     }

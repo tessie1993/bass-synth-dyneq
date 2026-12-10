@@ -150,7 +150,7 @@ pub const DEFAULT_POLY: usize = 8;
 /// Velocity sensitivity of the amp for presets and patches that do not set one.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
-pub const TELEMETRY_LEN: usize = 904;
+pub const TELEMETRY_LEN: usize = 911;
 /// Oscillator playheads (3) then up to `OSC_TELE_GRAINS` grain positions per oscillator.
 pub const OSC_TELE_BASE: usize = 832;
 pub const OSC_TELE_GRAINS: usize = 8;
@@ -4484,6 +4484,9 @@ impl BassSynthEngine {
         dst[t::AUTO_TARGET..t::AUTO_TARGET + 128].copy_from_slice(&self.eq.analyzer.target_db);
         dst[t::SCOPE..t::SCOPE + 128].copy_from_slice(&self.scope);
         dst[t::BAND_DYN_GAIN..t::BAND_DYN_GAIN + 7].copy_from_slice(&self.eq.band_dyn_gain_db);
+        for (b, d) in dst[t::BAND_LIVE_GAIN..t::BAND_LIVE_GAIN + 7].iter_mut().enumerate() {
+            *d = (self.params.eq.bands[b].gain_db + self.eq.band_dyn_gain_db[b]).clamp(-24.0, 24.0);
+        }
         dst[t::BAND_EFF_FREQ..t::BAND_EFF_FREQ + 7].copy_from_slice(&self.eq.band_eff_freq_hz);
         dst[t::BAND_DET_LEVEL..t::BAND_DET_LEVEL + 7].copy_from_slice(&self.eq.band_det_level_db);
         dst[t::LFO_X..t::LFO_X + 4].copy_from_slice(&self.lfo_vis_x[..4]);

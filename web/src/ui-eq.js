@@ -3142,9 +3142,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
       // Real-time dynamic movement dot
       if (tel && tel.length >= TELE.len) {
-        const liveDyn = tel[TELE.bandDynGain + b];
-        if (Math.abs(liveDyn) >= 0.08) {
-          const ly = dbToY(Math.max(-24, Math.min(24, g.gain + liveDyn)));
+        if (Math.abs(tel[TELE.bandDynGain + b]) >= 0.08) {
+          const ly = dbToY(tel[TELE.bandLiveGain + b]);
           ctx.save();
           ctx.fillStyle = UI_THEME.ink;
           ctx.shadowColor = col;
