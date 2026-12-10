@@ -67,15 +67,27 @@ jobs:
       - env:
           MSG: ${{ github.event.head_commit.message }}
           SHARD: ${{ matrix.shard }}
+          PRESET_CORPUS: ${{ github.workspace }}/crates/formats/fixtures
         run: |
           only=""
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             only="$(printf '%s\n' "$MSG" | sed -n 's/^ci-only: //p' | head -n 1)"
           fi
+          run() { cargo nextest run --archive-file tests.tar.zst --profile ci --no-fail-fast "$@"; }
+          names() { awk -v s="$1" '!/^#/ && NF && (s == "" || $1 == s) { printf "%stest(=%s)", sep, $2; sep = " | " }' .github/test-shards.txt; }
           if [ -z "$only" ]; then
-            cargo nextest run --archive-file tests.tar.zst --partition "slice:$SHARD/6" --no-fail-fast
+            listed="$(names "")"
+            if [ "$SHARD" = 1 ]; then
+              want="$(grep -c '^[0-9]' .github/test-shards.txt)"
+              found="$(cargo nextest list --archive-file tests.tar.zst -T oneline -E "$listed" | wc -l)"
+              [ "$found" = "$want" ] || echo "::warning::.github/test-shards.txt names $want tests, $found exist: re-balance the shards"
+            fi
+            status=0
+            run --no-tests=warn -E "$(names "$SHARD")" || status=1
+            run --partition "slice:$SHARD/6" -E "not ($listed)" || status=1
+            exit "$status"
           elif [ "$SHARD" = 1 ]; then
-            cargo nextest run --archive-file tests.tar.zst --no-fail-fast -E "$only"
+            run -E "$only"
           else
             echo "ci-only run: shard 1 runs the named tests"
           fi

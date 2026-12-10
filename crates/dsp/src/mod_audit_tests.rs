@@ -734,12 +734,40 @@ fn l12_chaos_stays_in_range_and_does_not_repeat() {
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: Path is a fixed Lissajous with one (Y) output; no drawable path, no separate X source"]
 fn l13_path_has_separate_x_and_y_sources() {
-    assert!(
-        modulation::NUM_MOD_SOURCES > 36,
-        "a Path X source would be a new matrix source"
-    );
+    let trace = |src: f32| {
+        levels(
+            |e| {
+                e.set_param(118, 0.0);
+                hz_lfo(e, 0, 0.0, 1.0);
+                e.set_param(lfo_param_id(0, 0), LfoMode::Path as u8 as f32);
+                slot(e, 0, src, 118.0, 1.0, false);
+            },
+            1.0,
+        )
+    };
+    let (x, y) = (trace(4.0), trace(62.0));
+    let win = WIN as f32 / SR;
+    let span = |axis: usize, i: usize| {
+        let t0 = i as f32 * win - 0.005;
+        (0..=16)
+            .map(|k| <[f32; 2]>::from(modulation::path_point((t0 + k as f32 * (win + 0.005) / 16.0).max(0.0)))[axis])
+            .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+    };
+    let mut apart = 0.0_f32;
+    for i in 2..x.len() - 1 {
+        for (axis, name, lv) in [(0, "x", &x), (1, "y", &y)] {
+            let (lo, hi) = span(axis, i);
+            assert!(
+                lv[i] > lo - 0.04 && lv[i] < hi + 0.04,
+                "LFO 1 {name} at {:.3} s: {} outside {lo}..{hi}",
+                i as f32 * win,
+                lv[i]
+            );
+        }
+        apart = apart.max((x[i] - y[i]).abs());
+    }
+    assert!(apart > 0.5, "the two outputs are separate signals: {apart}");
 }
 
 /// The user-reported symptom: the audible modulation must follow the drawn LFO 1 graph.
@@ -1271,9 +1299,34 @@ fn m07b_crv_on_a_bipolar_slot_keeps_the_knob_in_the_middle() {
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: VELO and NOTE are straight lines, not user-drawn graphs"]
 fn s08_velocity_and_note_sources_follow_a_drawn_graph() {
-    panic!("velocity and note graphs are not drawable");
+    use crate::key_curves::{KEY_NOTE, KEY_VELO};
+    let velo = ModCurve::from_points(&[(0.0, 0.1, 0.0), (0.5, 0.9, 0.0), (1.0, 0.3, 0.0)]);
+    let note = ModCurve::from_points(&[(0.0, 0.8, 0.0), (0.5, 0.2, 0.4), (1.0, 0.6, 0.0)]);
+    let level = |src: f32, key: u8, vel: f32| {
+        let peak = |knob: f32, routed: bool| {
+            let mut e = rig();
+            e.set_param(crate::param_ids::param::VELO_AMP, 0.0);
+            e.key_curves.curves[KEY_VELO] = velo;
+            e.key_curves.curves[KEY_NOTE] = note;
+            e.set_param(118, knob);
+            if routed {
+                slot(&mut e, 0, src, 118.0, 1.0, false);
+            }
+            e.note_on(key, vel);
+            render(&mut e, 4800);
+            render(&mut e, 9600).iter().fold(0.0_f32, |a, &x| a.max(x.abs()))
+        };
+        peak(0.0, true) / peak(1.0, false)
+    };
+    for v in [0.2_f32, 0.5, 0.8, 1.0] {
+        let (got, want) = (level(12.0, 69, v), velo.eval(v));
+        assert!(near(got, want, 0.03), "VELO {v}: {got} vs the drawn {want}");
+    }
+    for key in [36_u8, 64, 100] {
+        let (got, want) = (level(13.0, key, 1.0), note.eval(key as f32 / 127.0));
+        assert!(near(got, want, 0.03), "NOTE {key}: {got} vs the drawn {want}");
+    }
 }
 
 fn block_render(block: usize, setup: &dyn Fn(&mut BassSynthEngine)) -> Vec<f32> {

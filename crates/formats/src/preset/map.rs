@@ -19,6 +19,7 @@ use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
     MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
+use bass_synth_dsp::osc::WarpMode;
 
 pub struct Sample {
     pub osc: usize,
@@ -345,7 +346,10 @@ const REF_WARP_MODES: Enum = &[
     ("kFlip", 8.0, true),
     ("kMirror", 9.0, true),
     ("kQuantize", 10.0, true),
+    ("kRemap1", 34.0, false),
+    ("kRemap2", 35.0, false),
     ("kRemap3", 33.0, false),
+    ("kRemap4", 36.0, false),
     ("kFM_OSC", 11.0, false),
     ("kFM_OSC2", 11.0, false),
     ("kFM_NOISE", 11.0, false),
@@ -386,6 +390,20 @@ const REF_WARP_MODES: Enum = &[
     ("kDistSoftSat", 32.0, true),
     ("kEvenOdd", 17.0, true),
 ];
+/// Warp menu value -> our warp mode. Remap 1, 2 and 4 are our same modes, but their drawn curve is not imported.
+fn warp_mode(v: &Value) -> Res {
+    match lookup(REF_WARP_MODES, v) {
+        Some((x, _)) if WarpMode::from_u8(x as u8).draws_remap() => Res::A(
+            x,
+            format!(
+                "warp mode \"{}\": its drawn curve is not imported, the default curve plays",
+                v.js_string()
+            ),
+        ),
+        _ => en(REF_WARP_MODES, "warp mode", v),
+    }
+}
+
 const REF_UNISON_STACKS: Enum = &[
     ("kNone", 0.0, true),
     ("kOctave1", 1.0, true),
@@ -614,13 +632,13 @@ static WT_KEYS: [K; 7] = [
     k(
         "kParamWarpMenu",
         |o| osc_id(o, 13),
-        |v, _| en(REF_WARP_MODES, "warp mode", v),
+        |v, _| warp_mode(v),
         Def::S("kNone"),
     ),
     k(
         "kParamWarpMenu2",
         |o| osc_id(o, 15),
-        |v, _| en(REF_WARP_MODES, "warp mode", v),
+        |v, _| warp_mode(v),
         Def::S("kNone"),
     ),
     k("kParamInitialPhase", |o| osc_id(o, 11), deg, Def::N(0.0)),
