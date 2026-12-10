@@ -57,9 +57,9 @@ import {
   paramToNorm,
   paramFromNorm,
   paramReadout,
-  HARM_OP_NAMES,
-  HARM_FRAME_KINDS,
-  rustHarm,
+  WTE_OP_NAMES,
+  WTE_TEXT,
+  rustWte,
   WT_MORPH_NAMES,
   oscPanelLayout,
   rustLayout,
@@ -1465,11 +1465,11 @@ export function mountSynthUi(container, host) {
       openSheet({ title: `${oscLabels[o]} · IMPORT WAVETABLE`, content: menu });
     };
     impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
-    impBtn('FFT', 'Edit the harmonics of each frame of the user wavetable; from another table it starts from that table', async () => {
+    impBtn('EDIT WT', 'Edit the user wavetable: frames, waveform and harmonics; from another table it starts from that table at its own frame count', async () => {
       const bank = host.getParam(pBank) | 0;
       if ((host.getParam(pMode) | 0) === 0 && bank !== 8) {
-        const data = await host.getWavetableHarmImport(bank).catch(() => null);
-        if (data) rustHarm.import(data);
+        const t = await host.getWavetableCycles(bank).catch(() => null);
+        if (t) rustWte.import(t);
       }
       host.pushUndo();
       host.setParam(pMode, 0, false);
@@ -2461,56 +2461,197 @@ export function mountSynthUi(container, host) {
     doneBtn.focus();
   }
 
-  // --- HARMONIC EDITOR OF THE USER WAVETABLE (the Rust side holds it: rustHarm) ---
-  rustHarm.reset(Date.now());
-  const savedHarm = host.getUserWavetableHarmonics();
-  const harmRestored = savedHarm ? (Array.isArray(savedHarm.doc) ? rustHarm.load(savedHarm.doc) : rustHarm.loadPair(savedHarm.a, savedHarm.b)) : false;
-  if (harmRestored && host.supportsUserAudio()) host.setUserWavetable(rustHarm.table());
+  // --- WAVETABLE EDITOR OF THE USER WAVETABLE (the Rust side holds it: rustWte) ---
   const GESTURE = rustIds('GESTURE');
-  const HARM_SIZE = rustIds('SIZE');
+  const WTE = rustIds('SIZE');
   let fftOverlay = null;
+  let wteRedraw = () => {};
+  const wteBuild = () => {
+    if (!host.supportsUserAudio()) return;
+    host.setEditedWavetable().then((r) => {
+      for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
+      wteRedraw(r && !r.ok ? r.reason : '');
+    });
+  };
+  // A table the audio side changed (undo, a patch) is loaded back into the editor and built
+  const wteSync = () =>
+    host
+      .wtDocChanged()
+      .then((text) => {
+        if (text && rustWte.loadText(text)) {
+          wteBuild();
+          wteRedraw('');
+        }
+        return !!text;
+      })
+      .catch(() => false);
+  rustWte.reset(Date.now());
+  wteSync().then((fromAudio) => {
+    if (fromAudio) return;
+    const saved = host.getUserWavetableHarmonics();
+    if (!saved) return;
+    const ok = typeof saved.text === 'string' ? rustWte.loadText(saved.text) : Array.isArray(saved.doc) ? rustWte.load(saved.doc) : rustWte.loadPair(saved.a, saved.b);
+    if (ok && host.supportsUserAudio()) host.setWtDoc(rustWte.saveText()).then(wteBuild);
+  });
+  host.on('history', wteSync);
+  host.on('refresh', wteSync);
   function openFftEditor() {
     if (fftOverlay) fftOverlay.remove();
     const ov = document.createElement('div');
     ov.className = 's2-overlay';
     const box = document.createElement('div');
     box.className = 's2-overlay-box s2-harm-box';
-    box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">HARMONIC EDITOR · USER WAVETABLE</span></div>';
+    box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">WAVETABLE EDITOR · USER WAVETABLE</span></div>';
+    const status = document.createElement('div');
+    status.className = 's2-micro-lbl s2-wte-status';
     const apply = () => {
-      host.setUserWavetableDoc(rustHarm.table(), rustHarm.save());
-      for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
+      host.setWtDoc(rustWte.saveText());
+      wteBuild();
     };
-    const hint = document.createElement('div');
-    hint.className = 's2-micro-lbl';
-    hint.textContent = 'Frames (tap one) · levels · phases: drag to draw; grey frames are made from the key frames around them';
-    box.appendChild(hint);
+    const row = (cls) => {
+      const r = document.createElement('div');
+      r.className = `s2-clip-edit s2-wte-row ${cls || ''}`;
+      box.appendChild(r);
+      return r;
+    };
+    const btn = (parent, label, title, fn, cls) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls || 's2-mini-btn';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', fn);
+      parent.appendChild(b);
+      return b;
+    };
+    const label = (parent, cls) => {
+      const l = document.createElement('span');
+      l.className = `s2-micro-lbl ${cls || ''}`;
+      parent.appendChild(l);
+      return l;
+    };
+    // Ops of one WTE group: [first, end) of the op list
+    const group = (name, next) => WTE_OP_NAMES.slice(WTE[name], next ? WTE[next] : WTE.WTE_OPS).map((n, k) => [n, WTE[name] + k]);
+    const toggles = [];
+    const opBtn = (parent, name, op, title) => {
+      const b = btn(parent, name, title, () => runOp(op), 's2-toggle');
+      toggles.push([b, op]);
+      return b;
+    };
+    const menuBtn = (parent, text, title, head, ops) => {
+      const b = btn(parent, text, title, () => {
+        showPopover(b, (menu) => {
+          popHead(menu, head);
+          ops.forEach(([name, op]) => {
+            popItem(menu, name, () => {
+              closeKnobMenu();
+              runOp(op);
+            });
+          });
+        });
+      });
+      return b;
+    };
+
+    const nav = row('s2-harm-nav');
+    btn(nav, '<', 'Previous frame', () => {
+      rustWte.step(-1);
+      draw();
+    });
+    const frameLbl = label(nav, 's2-harm-frame');
+    btn(nav, '>', 'Next frame', () => {
+      rustWte.step(1);
+      draw();
+    });
+    const count = document.createElement('input');
+    count.type = 'number';
+    count.min = '1';
+    count.max = String(WTE.WTE_MAX_FRAMES);
+    count.className = 's2-num-input s2-wte-count';
+    count.title = 'Frame count: the key frames spread over it, the frames between are made from them';
+    count.addEventListener('change', () => {
+      if (rustWte.setFrames(Number(count.value) || 1) === GESTURE.EDIT) apply();
+      draw();
+    });
+    nav.appendChild(count);
+    menuBtn(nav, 'FRAMES ▾', 'Frame tools on the selected frames', 'Frames', group('WTE_FRAME', 'WTE_MORPH'));
+    opBtn(nav, WTE_OP_NAMES[WTE.WTE_TOGGLE + 1], WTE.WTE_TOGGLE + 1, 'Range select: a tap on the strip grows the selection');
+
     const cv = document.createElement('canvas');
-    cv.className = 's2-fft-canvas';
+    cv.className = 's2-fft-canvas s2-wte-canvas';
     cv.style.touchAction = 'none';
     box.appendChild(cv);
-    const nav = document.createElement('div');
-    nav.className = 's2-clip-edit s2-harm-nav';
-    const frameLbl = document.createElement('span');
-    frameLbl.className = 's2-micro-lbl s2-harm-frame';
-    const draw = () => {
-      const r = cv.getBoundingClientRect();
-      const f = rustHarm.frame();
-      frameLbl.textContent = `FRAME ${f + 1}/${HARM_SIZE.HARM_FRAMES} · ${HARM_FRAME_KINDS[rustHarm.kind(f)] || ''}`;
+    const hint = label(box, '');
+    hint.textContent = 'Strip: tap a frame, drag to scroll, hold then drag to move · waveform and harmonics: draw · bottom bar: scroll the harmonics';
+
+    const harm = row();
+    const harmLbl = label(harm, 's2-harm-frame');
+    menuBtn(harm, 'HARMONICS ▾', 'Operations on this frame from the cursor, on the row last drawn on', 'Harmonics', group('WTE_HARM', 'WTE_FILL'));
+    // Toggles and view steps: scope, range, masks, snap, dB, zoom, then the grid steppers
+    const view = group('WTE_TOGGLE', 'WTE_BRUSH');
+    view.slice(2, 7).forEach(([name, op]) => opBtn(harm, name, op, 'Harmonic view'));
+    view.slice(7, 9).forEach(([name, op]) => btn(harm, name, 'Zoom the harmonics', () => runOp(op), 's2-toggle'));
+
+    const grid = row('s2-wte-grid');
+    const step = (name, op, title) => btn(grid, name, title, () => runOp(op), 's2-toggle s2-wte-step');
+    step(view[9][0], view[9][1], 'Fewer X grid cells (FREE draws freehand)');
+    const gridX = label(grid, 's2-wte-grid-val');
+    step(view[10][0], view[10][1], 'More X grid cells: each takes the brush');
+    step(view[11][0], view[11][1], 'Coarser Y grid (FREE does not snap)');
+    const gridY = label(grid, 's2-wte-grid-val');
+    step(view[12][0], view[12][1], 'Finer Y grid: drawn values snap to it');
+    const brushes = row();
+    group('WTE_BRUSH').forEach(([name, op]) => opBtn(brushes, name, op, 'Brush for each X grid cell'));
+
+    const morph = row();
+    label(morph, '').textContent = 'MORPH';
+    group('WTE_MORPH', 'WTE_PROCESS').forEach(([name, op]) => opBtn(morph, name, op, 'How the frames between key frames are made'));
+    menuBtn(morph, 'PROCESS ▾', 'Process this frame, or every key frame with ALL FRAMES on', 'Process', group('WTE_PROCESS', 'WTE_TOGGLE'));
+    opBtn(morph, view[0][0], view[0][1], 'Process every key frame instead of this one');
+
+    const fills = row();
+    group('WTE_FILL', 'WTE_FRAME').forEach(([name, op]) => opBtn(fills, name, op, 'Fill the levels of this frame'));
+    const done = btn(fills, 'DONE', 'Close the editor', () => {
+      ov.remove();
+      fftOverlay = null;
+      wteRedraw = () => {};
+    }, 's2-toggle s2-map-done');
+    box.appendChild(status);
+
+    let shown = { items: new Float32Array(0), w: 1, h: 1 };
+    const paint = () => {
       const ctx = cv.getContext('2d');
-      if (!ctx || r.width < 2 || r.height < 2) return;
+      if (!ctx) return;
+      ctx.setTransform(cv.width / shown.w, 0, 0, cv.height / shown.h, 0, 0);
+      uiPaintWell(ctx, shown.w, shown.h);
+      paintDisplay(ctx, shown.items);
+    };
+    const paintSoon = pgOncePerFrame(paint);
+    function draw() {
+      frameLbl.textContent = rustWte.text(WTE_TEXT.FRAME);
+      harmLbl.textContent = rustWte.text(WTE_TEXT.HARMONIC);
+      gridX.textContent = rustWte.text(WTE_TEXT.GRID_X);
+      gridY.textContent = rustWte.text(WTE_TEXT.GRID_Y);
+      if (document.activeElement !== count) count.value = String(rustWte.frames());
+      for (const [b, op] of toggles) b.classList.toggle('is-active', rustWte.on(op));
+      const r = cv.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
       const dpr = window.devicePixelRatio || 1;
       cv.width = r.width * dpr;
       cv.height = r.height * dpr;
-      ctx.setTransform(cv.width / r.width, 0, 0, cv.height / r.height, 0, 0);
-      uiPaintWell(ctx, r.width, r.height);
-      paintDisplay(ctx, rustHarm.view(r.width, r.height));
+      shown = { items: rustWte.view(r.width, r.height), w: r.width, h: r.height };
+      paintSoon();
+    }
+    wteRedraw = (reason) => {
+      status.textContent = reason || '';
+      draw();
     };
     let down = false;
     let edited = false;
     const send = (e, phase) => {
       const r = cv.getBoundingClientRect();
-      const g = rustHarm.pointer(phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height);
-      if (g !== GESTURE.NONE) draw();
+      const g = rustWte.pointer(phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height, e.timeStamp);
+      if (g !== GESTURE.NONE || phase === POINTER.UP) draw();
       return g;
     };
     cv.addEventListener('pointerdown', (e) => {
@@ -2524,74 +2665,23 @@ export function mountSynthUi(container, host) {
     const up = (e) => {
       if (!down) return;
       down = false;
-      send(e, POINTER.UP);
+      if (send(e, POINTER.UP) === GESTURE.EDIT) edited = true;
       if (edited) apply();
       edited = false;
     };
     cv.addEventListener('pointerup', up);
     cv.addEventListener('pointercancel', up);
-    const runOp = (op) => {
-      if (rustHarm.run(op) === GESTURE.EDIT) apply();
+    function runOp(op) {
+      if (rustWte.run(op) === GESTURE.EDIT) apply();
       draw();
-    };
-    const navBtn = (label, title, fn) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 's2-mini-btn';
-      b.textContent = label;
-      b.title = title;
-      b.addEventListener('click', fn);
-      nav.appendChild(b);
-      return b;
-    };
-    navBtn('<', 'Previous frame', () => {
-      rustHarm.step(-1);
-      draw();
-    });
-    nav.appendChild(frameLbl);
-    navBtn('>', 'Next frame', () => {
-      rustHarm.step(1);
-      draw();
-    });
-    const menuBtn = navBtn('EDIT ▾', 'Operations on this frame from the cursor, on the row last drawn on', () => {
-      showPopover(menuBtn, (menu) => {
-        popHead(menu, 'Edit frame');
-        HARM_OP_NAMES.slice(0, HARM_SIZE.HARM_MENU).forEach((name, op) => {
-          popItem(menu, name, () => {
-            closeKnobMenu();
-            runOp(op);
-          });
-        });
-      });
-    });
-    box.appendChild(nav);
-    const btns = document.createElement('div');
-    btns.className = 's2-clip-edit';
-    HARM_OP_NAMES.slice(HARM_SIZE.HARM_MENU).forEach((name, k) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 's2-toggle';
-      b.textContent = name;
-      b.title = 'Fill the levels of this frame';
-      b.addEventListener('click', () => runOp(HARM_SIZE.HARM_MENU + k));
-      btns.appendChild(b);
-    });
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 's2-toggle s2-map-done';
-    close.textContent = 'DONE';
-    close.addEventListener('click', () => {
-      ov.remove();
-      fftOverlay = null;
-    });
-    btns.appendChild(close);
-    box.appendChild(btns);
+    }
     ov.appendChild(box);
     document.body.appendChild(ov);
     fftOverlay = ov;
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => draw()).observe(cv);
     draw();
     apply();
+    done.focus();
   }
 
   // --- RECORD / EXPORT ---

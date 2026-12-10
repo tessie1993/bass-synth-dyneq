@@ -224,6 +224,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
                 "WTE_MAX_FRAMES",
                 bass_synth_dsp::osc_view::WTE_MAX_FRAMES as u32,
             ),
+            ("SIZE", "WTE_CYCLE", bass_synth_dsp::osc_view::WTE_CYCLE as u32),
         ]);
     let sizes = sizes.chain(wte);
     use bass_synth_dsp::{osc_panel as op, osc_view as ov};
