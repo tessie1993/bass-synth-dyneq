@@ -3757,7 +3757,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 .ai-row > .ai-menu-item { flex: 1 1 auto; min-width: 0; }
 .ai-del { flex: 0 0 44px; min-width: 44px; min-height: 44px; font-size: 18px; }
 .ai-split-input { flex: 0 0 96px; min-height: 44px; width: 96px; text-align: center; }
-.ai-noise-btn { width: 100%; min-height: 32px; margin: 4px 0; }
+.ai-noise-btn { width: 100%; min-height: 32px; margin: 4px 0; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .kb-tun-btn { min-width: 64px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (pointer: coarse) {
   .ai-noise-btn, .kb-tun-btn, .lfo2-import-shape { min-height: 44px; }
