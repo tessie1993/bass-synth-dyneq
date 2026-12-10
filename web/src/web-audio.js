@@ -24,6 +24,9 @@ export function rustLayout(name) {
 // Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
 export const PARAM_ID = rustIds('PARAM_ID');
 export const MIX_PARAM = rustIds('MIX_PARAM');
+// NOISE COLOR and PAN (crates/dsp/src/param_meta.rs 176, 177): no PARAM_ID name
+export const NOISE_COLOR_ID = 176;
+export const NOISE_PAN_ID = 177;
 export const EQ_ACTION = rustIds('EQ_ACTION');
 // Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
 export const SC_F = rustIds('SC_F');

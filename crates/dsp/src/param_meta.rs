@@ -709,7 +709,7 @@ fn oscillators(t: &mut Table) {
     t.def(164, "Sub Pan", -1.0, 1.0, 0.01, "", false, Float);
     t.toggle(165, "Sub Direct Out");
     t.toggle(170, "Noise Enabled");
-    t.choice(171, "Noise Type", 4.0);
+    t.choice(171, "Noise Type", 5.0);
     t.pct(172, "Noise Level", 0.005);
     t.pct(173, "Noise Pitch", 0.005);
     t.toggle(174, "Noise One-Shot");

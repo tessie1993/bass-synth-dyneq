@@ -2102,8 +2102,8 @@ fn map_oscillator(ctx: &mut Mapped, data: &Map, o: usize) {
     leftovers(ctx, &spath, spp, &sub_used);
 }
 
-/// Our noise types (`osc::NoiseType` 0..2: white, pink, crackle), named as the user sees them.
-const NOISE_NAMES: [&str; 3] = ["white", "pink", "crackle"];
+/// Our noise types (`osc::NoiseType`), named as the user sees them.
+const NOISE_NAMES: [&str; 6] = ["white", "pink", "crackle", "sub click", "sample", "brown"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoiseMatch {
@@ -2115,7 +2115,7 @@ pub enum NoiseMatch {
     Other,
 }
 
-/// A noise file or type name -> our noise type. A name containing white, pink or crackle names a noise we
+/// A noise file or type name -> our noise type. A name containing white, pink, brown or crackle names a noise we
 /// generate (the factory files are named after the colour, e.g. "White", "ARP white"); other crackle-like
 /// recordings get our crackle as the closest kind.
 pub fn noise_kind(name: &str) -> (usize, NoiseMatch) {
@@ -2123,6 +2123,8 @@ pub fn noise_kind(name: &str) -> (usize, NoiseMatch) {
         (0, NoiseMatch::Same)
     } else if contains_ci(name, &["pink"]) {
         (1, NoiseMatch::Same)
+    } else if contains_ci(name, &["brown"]) {
+        (5, NoiseMatch::Same)
     } else if contains_ci(name, &["crackle"]) {
         (2, NoiseMatch::Same)
     } else if contains_ci(name, &["vinyl", "geiger", "rain", "hum", "crackl"]) {
