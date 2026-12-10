@@ -803,6 +803,8 @@ pub fn ms_hold(id: u32) -> usize {
 /// the rig's keys its octave, high keys its twelfth) under the knob envelope: short attack, decay to 40 %.
 fn multisample_rig(e: &mut BassSynthEngine) {
     use crate::multisample::{tests::rec, LoopMode, PARAM_BASE, PARAM_STRIDE};
+    // The amp envelope holds the voices past note-off, so the zones' own release can be heard
+    e.set_param(crate::param_ids::param::ENV1_REL, 500.0);
     const FRAMES: usize = 4800;
     let zones = [(0, 35), (36, 59), (60, 127)];
     let mut records = Vec::new();
