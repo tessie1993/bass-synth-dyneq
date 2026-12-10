@@ -254,6 +254,9 @@ export function createModAssign(opts) {
     const next = new Set();
     const color = modSourceColor(selected);
     let skipped = false;
+    // Every read before any write: a read after a ring write forces a layout per knob, every frame
+    const gone = new Set();
+    ids.forEach((id) => (MOD_KNOBS.get(id) || []).forEach((inst) => hidden(inst) && gone.add(inst)));
     ids.forEach((id) => {
       const st = byDest.get(id) || null;
       const m = live.get(id) || null;
@@ -266,7 +269,7 @@ export function createModAssign(opts) {
       const handle = on ? handles.get(id) : null;
       for (let i = 0; i < insts.length; i++) {
         const inst = insts[i];
-        if (hidden(inst)) {
+        if (gone.has(inst)) {
           skipped = true;
           next.add(id);
           continue;
