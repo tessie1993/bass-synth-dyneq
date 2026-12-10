@@ -119,6 +119,7 @@ fn sorted_unique(mut v: Vec<String>) -> Vec<String> {
 }
 
 pub struct Browser {
+    factory: &'static [presets::FactoryPreset],
     entries: Vec<Entry>,
     user: Vec<UserPreset>,
     /// Ratings of Init and factory presets, by entry key.
@@ -147,7 +148,15 @@ pub struct Browser {
 
 impl Default for Browser {
     fn default() -> Self {
+        Self::with_factory(presets::factory())
+    }
+}
+
+impl Browser {
+    /// A browser listing `factory` as the factory bank.
+    pub fn with_factory(factory: &'static [presets::FactoryPreset]) -> Self {
         let mut b = Self {
+            factory,
             entries: Vec::new(),
             user: Vec::new(),
             ratings: Vec::new(),
@@ -208,7 +217,7 @@ impl Browser {
     }
 
     fn rebuild(&mut self) {
-        let mut entries = Vec::with_capacity(1 + presets::NUM_PRESETS + self.user.len());
+        let mut entries = Vec::with_capacity(1 + self.factory.len() + self.user.len());
         entries.push(Entry {
             kind: KIND_INIT,
             index: 0,
@@ -222,7 +231,7 @@ impl Browser {
             rating: 0,
             modified: 0.0,
         });
-        for (index, p) in presets::factory().iter().enumerate() {
+        for (index, p) in self.factory.iter().enumerate() {
             entries.push(Entry {
                 kind: KIND_FACTORY,
                 index,

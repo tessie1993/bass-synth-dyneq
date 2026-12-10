@@ -298,10 +298,11 @@ mod tests {
         pb_set_user(put(r#"[{"name":"Acid","patch":"p","category":"Bass","rating":3}]"#));
         pb_set_state(put("{}"));
         let v = text(pb_view(0.0));
-        assert!(
-            v.starts_with("{\"search\":\"\",\"tree\":[{\"label\":\"Local\",\"depth\":0,\"count\":2,"),
-            "{v}"
+        let head = format!(
+            "{{\"search\":\"\",\"tree\":[{{\"label\":\"Local\",\"depth\":0,\"count\":{},",
+            2 + bass_synth_dsp::presets::NUM_PRESETS
         );
+        assert!(v.starts_with(&head), "{v}");
         assert!(v.contains(
             "\"rows\":[{\"name\":\"Acid\",\"location\":\"User\",\"category\":\"Bass\",\"date\":\"\",\"rating\":3,"
         ));

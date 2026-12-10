@@ -11,6 +11,10 @@ pub struct Capture {
     taken: usize,
     frames: u64,
     dropped: u64,
+    /// The take ends by itself after this many frames.
+    limit: Option<u64>,
+    /// A bounce stops the pattern after this many frames.
+    stop_at: Option<u64>,
 }
 
 impl Capture {
@@ -25,6 +29,8 @@ impl Capture {
             taken: 0,
             frames: 0,
             dropped: 0,
+            limit: None,
+            stop_at: None,
         }
     }
 
@@ -34,11 +40,28 @@ impl Capture {
         self.taken = 0;
         self.frames = 0;
         self.dropped = 0;
+        self.limit = None;
+        self.stop_at = None;
+    }
+
+    /// Starts a bounce take: the pattern is to play for `main` frames, then stop, and the take ends
+    /// `tail` frames later on its own.
+    pub fn start_bounce(&mut self, main: u64, tail: u64) {
+        self.start();
+        self.stop_at = Some(main);
+        self.limit = Some(main + tail);
+    }
+
+    /// Frames into the next block of `n` at which a bounce stops the pattern.
+    pub fn pattern_stop_in(&self, n: usize) -> Option<usize> {
+        let at = self.stop_at.filter(|_| self.active)?;
+        (at >= self.frames && at - self.frames < n as u64).then(|| (at - self.frames) as usize)
     }
 
     /// Ends the take; what is still buffered stays for one last `take`.
     pub fn stop(&mut self) {
         self.active = false;
+        self.stop_at = None;
     }
 
     pub fn is_active(&self) -> bool {
@@ -59,7 +82,10 @@ impl Capture {
         if !self.active {
             return;
         }
-        let n = l.len().min(r.len());
+        let mut n = l.len().min(r.len());
+        if let Some(limit) = self.limit {
+            n = n.min(limit.saturating_sub(self.frames) as usize);
+        }
         let room = self.l.len() - self.fill;
         let m = n.min(room);
         self.l[self.fill..self.fill + m].copy_from_slice(&l[..m]);
@@ -67,6 +93,9 @@ impl Capture {
         self.fill += m;
         self.frames += m as u64;
         self.dropped += (n - m) as u64;
+        if self.limit.is_some_and(|limit| self.frames + self.dropped >= limit) {
+            self.stop();
+        }
     }
 
     /// Frames a `take` would hand out now: a full chunk while recording, the rest after `stop`.
@@ -174,6 +203,34 @@ mod tests {
         c.start();
         assert!(c.is_active());
         assert_eq!((c.frames(), c.ready()), (0, 0));
+    }
+
+    #[test]
+    fn a_bounce_take_stops_the_pattern_once_and_ends_by_itself() {
+        let mut c = Capture::new(128);
+        c.start_bounce(300, 200);
+        let mut stops = Vec::new();
+        let (mut l, mut at) = (Vec::new(), 0usize);
+        for _ in 0..8 {
+            if let Some(k) = c.pattern_stop_in(128) {
+                stops.push(at + k);
+            }
+            let block: Vec<f32> = (at..at + 128).map(|i| i as f32).collect();
+            c.push(&block, &block);
+            at += 128;
+            if c.take() > 0 {
+                l.extend_from_slice(c.left());
+            }
+        }
+        assert_eq!(stops, [300]);
+        assert!(!c.is_active());
+        assert_eq!(l.len(), 500);
+        assert!(l.iter().enumerate().all(|(i, &v)| v == i as f32));
+        assert_eq!((c.frames(), c.dropped()), (500, 0));
+        c.start();
+        c.push(&[0.0; 128], &[0.0; 128]);
+        assert_eq!(c.pattern_stop_in(1 << 20), None);
+        assert!(c.is_active(), "a plain take has no limit");
     }
 
     #[test]

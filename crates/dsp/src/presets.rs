@@ -1,5 +1,5 @@
 //! Factory presets as data: parameter values, matrix routings and LFO graphs, applied on top of the Init patch.
-//! The bank is empty for now; the browser files factory sounds under `CATEGORIES`.
+//! The bank is the bass bank of the earlier builds (`factory_bank`); the browser also lists the `CATEGORIES` folders.
 
 use crate::modulation::ModSource as S;
 
@@ -34,8 +34,11 @@ pub const CATEGORIES: [&str; 16] = [
     "Strings", "Synth", "Vocal",
 ];
 
+#[path = "factory_bank.rs"]
+mod factory_bank;
+
 #[cfg(not(test))]
-static FACTORY: [FactoryPreset; 0] = [];
+use factory_bank::PRESETS as FACTORY;
 #[cfg(test)]
 static FACTORY: [FactoryPreset; 8] = test_bank::BANK;
 

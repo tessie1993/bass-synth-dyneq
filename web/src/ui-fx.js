@@ -6,6 +6,8 @@ import {
   FX_SPLIT_NAMES,
   DIST_TYPE_NAMES,
   FILTER_TYPE_NAMES,
+  FILTER_TYPE_GROUPS,
+  FILTER_TYPE_ORDER,
   TELE,
   FX_MODULE_PRESET_LIST,
   rustLabels,
@@ -47,7 +49,7 @@ const FXUI_SLOT = rustIds('FX_SLOT');
 const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
 
 // Control rows: ['k', id, label] knob · ['t', id, label] toggle · ['g', id, names, label] segmented ·
-// ['m', id, names, label] menu with < > · ['s', id, names, label] select · ['n', id, min, max, label] stepper ·
+// ['m', id, names, label, menu?] menu with < > · ['s', id, names, label] select · ['n', id, min, max, label] stepper ·
 // ['h', text] group heading · ['ir', id, label] impulse menu with import (conv-ir.js). A trailing function decides
 // visibility from the current values.
 const FXUI_MODULES = [
@@ -200,7 +202,7 @@ const FXUI_MODULES = [
   {
     name: 'FILTER', color: UI_THEME.sig, mix: 2132, disp: 'filter',
     ctl: [
-      ['m', 2126, FILTER_TYPE_NAMES, 'TYPE'],
+      ['m', 2126, FILTER_TYPE_NAMES, 'TYPE', { groups: FILTER_TYPE_GROUPS, order: FILTER_TYPE_ORDER }],
       ['k', 2127, 'CUTOFF'],
       ['k', 2128, 'RES'],
       ['k', 2129, 'DRIVE'],
@@ -825,15 +827,20 @@ export function mountFxRack(parent, ctx) {
       node = el('div', 's2-fxr-wide s2-fxr-mode');
       node.appendChild(el('div', 'knob-label', c[3]));
       const line = el('div', 's2-fxr-modeline');
+      // c[4]: { groups, order } steps and lists in menu order instead of by value
       const step = (dir) => {
-        const n = c[2].length;
-        host.setParam(c[1], (Math.round(get(c[1])) + dir + n) % n, true);
+        const v = Math.round(get(c[1]));
+        const order = c[4] ? c[4].order : null;
+        const n = order ? order.length : c[2].length;
+        const at = order ? order.findIndex((t) => t.id === v) : v;
+        const next = (at + dir + n) % n;
+        host.setParam(c[1], order ? order[next].id : next, true);
       };
       const prev = btn('s2-step-btn', '◀', `Previous ${FX_MODULE_NAMES[m]} ${c[3].toLowerCase()}`);
       prev.addEventListener('click', () => step(-1));
       const next = btn('s2-step-btn', '▶', `Next ${FX_MODULE_NAMES[m]} ${c[3].toLowerCase()}`);
       next.addEventListener('click', () => step(1));
-      const s = makeSelect(c[1], c[2], 's2-fxr-sel');
+      const s = makeSelect(c[1], c[2], 's2-fxr-sel', c[4] ? c[4].groups : null);
       s.setAttribute('aria-label', `${FX_MODULE_NAMES[m]} ${c[3].toLowerCase()}`);
       line.appendChild(prev);
       line.appendChild(s);

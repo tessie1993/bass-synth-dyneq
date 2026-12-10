@@ -24,6 +24,9 @@ export function rustLayout(name) {
 // Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
 export const PARAM_ID = rustIds('PARAM_ID');
 export const MIX_PARAM = rustIds('MIX_PARAM');
+// NOISE COLOR and PAN (crates/dsp/src/param_meta.rs 176, 177): no PARAM_ID name
+export const NOISE_COLOR_ID = 176;
+export const NOISE_PAN_ID = 177;
 export const EQ_ACTION = rustIds('EQ_ACTION');
 // Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
 export const SC_F = rustIds('SC_F');
@@ -334,7 +337,7 @@ export class WebAudioHost {
     this._sampleRate = 44100;
     this._presetIndex = 0;
     this._userPresetName = null;
-    // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot Init
+    // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot preset (factory 0)
     this._presetKind = null;
     this._wasmByteLength = 0;
     this._wasmBytes = null;
@@ -466,11 +469,21 @@ export class WebAudioHost {
     await this._startWorklet();
     this._applyMatrixFlags();
     this._midiRestore();
+    this._prefetchViews();
     await this._loadLists();
     this._ready = true;
     this._emit('status', this.getStatus());
     this._emit('refresh');
     return this.getStatus();
+  }
+
+  // Asks for the LFO tabs, views and shape matches in the same message as the lists, so the panels mount with them.
+  _prefetchViews() {
+    this.lfoAssignments();
+    for (let l = 0; l < NUM_LFOS; l++) {
+      this.lfoView(l, 16);
+      this.lfoFactoryMatch(l);
+    }
   }
 
   async _startWorklet() {
@@ -1252,23 +1265,24 @@ export class WebAudioHost {
     return this._rec ? this._rec.frames / this._ctx.sampleRate : 0;
   }
 
+  _takeOf(rec) {
+    const join = (chunks) => {
+      const out = new Float32Array(rec.frames);
+      let o = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], o);
+        o += chunks[i].length;
+      }
+      return out;
+    };
+    return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate, dropped: rec.dropped };
+  }
+
   // Resolves with the take { l, r, sampleRate, dropped } once the last chunk has arrived (null when not recording).
   stopRecording() {
     const rec = this._rec;
     if (!rec) return Promise.resolve(null);
     this._rec = null;
-    const finish = () => {
-      const join = (chunks) => {
-        const out = new Float32Array(rec.frames);
-        let o = 0;
-        for (let i = 0; i < chunks.length; i++) {
-          out.set(chunks[i], o);
-          o += chunks[i].length;
-        }
-        return out;
-      };
-      return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate, dropped: rec.dropped };
-    };
     this._recEnding = rec;
     return new Promise((resolve) => {
       const timer = setTimeout(() => rec.done(), 2000);
@@ -1276,9 +1290,29 @@ export class WebAudioHost {
         clearTimeout(timer);
         rec.done = null;
         if (this._recEnding === rec) this._recEnding = null;
-        resolve(finish());
+        resolve(this._takeOf(rec));
       };
       this._call([_aeCall('capture_stop')], { quiet: true });
+    });
+  }
+
+  // Bounce: the Rust engine plays the pattern from its start for `bars` bars, stops it, and ends the take
+  // `tailBars` bars later by itself. Resolves with the take as stopRecording does (null while recording).
+  async bounce(bars, tailBars) {
+    if (this._rec) return null;
+    await this.ensureRunning();
+    const rec = { l: [], r: [], frames: 0, dropped: 0, done: null };
+    this._rec = rec;
+    return new Promise((resolve, reject) => {
+      rec.done = () => {
+        rec.done = null;
+        if (this._rec === rec) this._rec = null;
+        resolve(this._takeOf(rec));
+      };
+      this._call([_aeCall('capture_bounce', [bars, tailBars])], { ask: true, quiet: true }).catch((err) => {
+        if (this._rec === rec) this._rec = null;
+        reject(err);
+      });
     });
   }
 
@@ -1308,7 +1342,7 @@ export class WebAudioHost {
 
   // The loaded sound: { kind (PB_KIND), index (factory), name (user) }.
   presetRef() {
-    return { kind: this._presetKind ?? PB_KIND.INIT, index: this._presetIndex, name: this._userPresetName || '' };
+    return { kind: this._presetKind ?? PB_KIND.FACTORY, index: this._presetIndex, name: this._userPresetName || '' };
   }
 
   // File formats (crates/formats): one job per wasm instance, bytes in, results read back.
@@ -1839,11 +1873,14 @@ export class WebAudioHost {
   }
 
   // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from Rust.
+  // From the page model when this wasm has the ui_ exports, so the knobs draw at once; else asked of the engine.
   envKnobParam(env, field) {
+    if (this._ex && this._ex.ui_env_knob_param) return this._ex.ui_env_knob_param(this._model, env >>> 0, field >>> 0);
     return this._num('env_knob_param', [env >>> 0, field >>> 0], 0);
   }
 
   envKnobGet(env, field) {
+    if (this._ex && this._ex.ui_env_knob_get) return this._ex.ui_env_knob_get(this._model, env >>> 0, field >>> 0);
     return this._num('env_knob_get', [env >>> 0, field >>> 0], 0);
   }
 
@@ -1854,6 +1891,7 @@ export class WebAudioHost {
 
   envKnobReadout(env, field, pos, levelDb) {
     const args = [env >>> 0, field >>> 0, Number(pos), levelDb ? 1 : 0];
+    if (this._ex && this._ex.ui_env_knob_readout) return _aeUiText(this._ex.ui_env_knob_readout(this._model, ...args));
     return this._read(`envReadout:${args}`, [_aeCall('env_knob_readout', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
   }
 
@@ -2099,6 +2137,13 @@ export class WebAudioHost {
     }
     const r = await this._call([_aeCall('engine_wavetable_additive', [H], { put, out: 'ext' })], { ask: true, quiet: true });
     this.setUserWavetable(r[0].data);
+  }
+
+  // Harmonic levels (loudest 1) of frame `frame` of wavetable bank `bank`, `n` of them; null without the Rust call.
+  async getWavetableHarmonics(bank, frame, n) {
+    if (!this._ex || typeof this._ex.engine_wt_harmonics !== 'function') return null;
+    const r = await this._call([_aeCall('engine_wt_harmonics', [bank >>> 0, frame >>> 0, n >>> 0], { out: 'ext' })], { ask: true, quiet: true });
+    return r[0].data;
   }
 
   getUserWavetableHarmonics() {

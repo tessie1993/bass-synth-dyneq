@@ -1677,11 +1677,6 @@ input {
   flex: 1 0 auto;
   min-height: 38px;
 }
-@media (max-width: 900px) {
-  .mode-tabs {
-    display: none;
-  }
-}
 .synth-rack[data-subtab="rec"] .s2-panel:not([data-section="rec"]):not([data-section="mod"]),
 .synth-rack:not([data-subtab="rec"]) .s2-panel[data-section="rec"] {
   display: none;
@@ -1764,7 +1759,6 @@ input {
 
 
 /* ===== the reference synth layout: one header row with the tabs, modules side by side, mod row always visible ===== */
-.mode-tabs { display: none; }
 .brand-title { font-size: 13px; letter-spacing: 0.14em; color: var(--ng-ink); }
 .hdr-menu { position: relative; }
 .hdr-menu-btn.is-active { border-color: var(--s2-cyan); color: var(--text-primary); }
@@ -2455,7 +2449,7 @@ input {
     min-height: 0;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr);
-    grid-template-areas: "voicing unison master" "tuning unison side";
+    grid-template-areas: "voicing unison master" "voicing unison tuning";
     gap: 4px;
     padding: 4px;
   }
@@ -2696,7 +2690,8 @@ ul.sq-hint { padding-left: 14px; }
 .sq-arp-stage { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; border-bottom: 1px solid var(--sq-line); background: var(--sq-bar); }
 .sq-arp-grid { position: relative; flex: 1 1 auto; min-height: 0; }
 .sq-arp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; color: #8f6bd8; outline: 0 solid #d7b8ff; background-color: #14181d; border-style: none; border-color: #232b33 #3a4652 #232b33 #5b4a80; }
-.sq-arp-panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); }
+.sq-arp-panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); grid-auto-flow: row dense; }
+.sq-arp-panes > .sq-pane-pattern { grid-row: span 2; }
 .sq-arp-panes > .sq-pane { border-right: 1px solid var(--sq-line); border-bottom: 1px solid var(--sq-line); }
 .sq-arp-main > .sq-hint { padding: 8px 10px; }
 .s2-toggle.is-active.is-green { background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1)); border-color: var(--ng-leaf); color: var(--ng-leaf-hi); }
@@ -3445,6 +3440,7 @@ body.mod-depth-dragging, body.mod-depth-dragging * { cursor: ns-resize !importan
 @media (pointer: fine) { .s2-mod-source:not(.has-dests)[data-mod-badge]::after { display: none; } }
 .knob-label.s2-mod-source[data-mod-badge]::after { right: -17px; }
 @media (pointer: coarse) { .s2-mod-source[data-mod-badge]::after { min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px; } }
+@media (pointer: coarse) { .s2-flt-tab.s2-mod-source[data-mod-badge]::after { top: -4px; right: -4px; } }
 .s2-mod-source.is-mod-selected { box-shadow: inset 0 -2px 0 var(--src-color, var(--mod-lfo)); }
 .s2-mod-source:focus-visible { outline: 2px solid var(--src-color, var(--mod-lfo)); outline-offset: 1px; }
 .s2-drag-ghost { background: var(--chip-color, var(--mod-lfo)); color: var(--bg-deep); }
@@ -3756,7 +3752,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 .ai-row > .ai-menu-item { flex: 1 1 auto; min-width: 0; }
 .ai-del { flex: 0 0 44px; min-width: 44px; min-height: 44px; font-size: 18px; }
 .ai-split-input { flex: 0 0 96px; min-height: 44px; width: 96px; text-align: center; }
-.ai-noise-btn { width: 100%; min-height: 32px; margin: 4px 0; }
+.ai-noise-btn { width: 100%; min-height: 32px; margin: 4px 0; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .kb-tun-btn { min-width: 64px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (pointer: coarse) {
   .ai-noise-btn, .kb-tun-btn, .lfo2-import-shape { min-height: 44px; }
@@ -4695,4 +4691,58 @@ body {
   .pb .pb-col-1, .pb .pb-col-2, .pb .pb-col-3 { display: none; }
   .pb .pb-play, .pb .pb-node-name, .pb .pb-chip, .pb .pb-tab { min-height: 44px; }
   .pb-info { max-height: none; overflow: visible; }
+}
+
+/* header fit: the brand never clips mid-word and the header row never runs past the window */
+@media (min-width: 1100px) {
+  .app-shell { grid-template-columns: max-content minmax(0, 1fr) auto auto; }
+  .brand-badge { padding: 6px 10px; overflow: visible; }
+  .brand-badge > .kb-oct-badge, .brand-badge > .build-stamp { display: none; }
+  .app-nav { min-width: 0; }
+}
+@media (min-width: 1100px) and (max-width: 1199.98px) {
+  .brand-title { display: none; }
+}
+@media (min-width: 1100px) and (max-width: 1299.98px) {
+  .preset-bar { padding: 4px 4px; gap: 3px; }
+  .preset-bar .preset-name { width: 100px; }
+  .hdr-hist { flex-basis: 32px; min-width: 32px; }
+  .header-actions { gap: 4px; padding-right: 6px; }
+  .header-actions .ui-zoom-val { min-width: 50px; width: 50px; padding: 0 2px; }
+  .header-actions .kb-pb-wrap .s2-micro-lbl { display: none; }
+  .header-actions .master-meter { width: 26px; }
+  .header-actions .kb-pb-slider { width: 52px; }
+  .app-nav .synth-subtab-btn { padding: 0 7px; letter-spacing: 0.04em; }
+}
+@media (min-width: 1200px) and (max-width: 1599.98px) {
+  .brand-title { font-size: 0; letter-spacing: 0; }
+  .brand-title::before { content: attr(data-short); font-size: 13px; letter-spacing: 0.14em; }
+}
+@media (min-width: 1800px) {
+  .brand-badge > .kb-oct-badge, .brand-badge > .build-stamp { display: block; }
+}
+/* desktop: the MOD source tab floats at the right end of the keyboard dock; keep the dock's own buttons clear of it */
+@media (min-width: 1100px) {
+  .kb-dock .kb-piano-grp { right: 70px; }
+  .kb-dock .kb-keys-outer { margin-right: 184px; }
+}
+
+/* SPLIT / SYNTH / DYNAMIC EQ: the view tabs on every screen */
+.mode-tab[aria-pressed="true"] { color: var(--ng-gold-glint, var(--s2-cyan-bright)); }
+@media (min-width: 1100px) {
+  /* in the free stretch of the keyboard dock's top strip, after the octave group */
+  .mode-tabs { grid-area: 3 / 1 / 4 / -1; justify-self: start; align-self: start; position: relative; z-index: 46; margin: 4px 0 0 270px; height: 34px; box-sizing: border-box; padding: 2px; gap: 2px; }
+  .mode-tab { min-height: 0; height: 28px; padding: 0 10px; font-size: 10px; }
+  /* both panes at their full layout, the EQ below the synth; the workspace scrolls between them */
+  .main-workspace.is-split { display: block; overflow-y: auto; }
+  .main-workspace.is-split > #eq-pane { height: auto; overflow: visible; margin-top: 4px; }
+}
+@media (min-width: 1100px) and (max-width: 1299.98px) {
+  .mode-tab { padding: 0 8px; }
+  .mode-tab[data-short] { font-size: 0; letter-spacing: 0; }
+  .mode-tab[data-short]::before { content: attr(data-short); font-size: 10px; letter-spacing: 0.06em; }
+}
+@media (min-width: 2200px) {
+  .main-workspace.is-split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: stretch; gap: 4px; overflow: hidden; }
+  .main-workspace.is-split > #eq-pane { height: 100%; overflow: auto; margin-top: 0; }
 }

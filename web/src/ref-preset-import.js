@@ -109,6 +109,20 @@ async function _rpiSavePreset(host, { info, patch, bufs }) {
   return failed;
 }
 
+export function appendImportList(row, head, items) {
+  if (!items || !items.length) return;
+  const h = document.createElement('div');
+  h.className = 'rpi-head';
+  h.textContent = head;
+  const ul = document.createElement('ul');
+  for (const t of items) {
+    const li = document.createElement('li');
+    li.textContent = t;
+    ul.appendChild(li);
+  }
+  row.append(h, ul);
+}
+
 function _rpiRow(r) {
   const row = document.createElement('details');
   row.className = 'rpi-row' + (r.error ? ' is-error' : '');
@@ -127,24 +141,11 @@ function _rpiRow(r) {
   }
   sum.append(title, stat);
   row.appendChild(sum);
-  const addList = (head, items) => {
-    if (!items || !items.length) return;
-    const h = document.createElement('div');
-    h.className = 'rpi-head';
-    h.textContent = head;
-    const ul = document.createElement('ul');
-    for (const t of items) {
-      const li = document.createElement('li');
-      li.textContent = t;
-      ul.appendChild(li);
-    }
-    row.append(h, ul);
-  };
   if (!r.error) {
-    addList('Not stored', r.notStored);
-    addList('Notes', r.notes);
-    addList('Approximated', r.approx);
-    addList('Dropped', r.dropped);
+    appendImportList(row, 'Not stored', r.notStored);
+    appendImportList(row, 'Notes', r.notes);
+    appendImportList(row, 'Approximated', r.approx);
+    appendImportList(row, 'Dropped', r.dropped);
   }
   return row;
 }

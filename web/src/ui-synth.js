@@ -61,6 +61,8 @@ import {
   harmonicFill,
   oscPanelLayout,
   rustLayout,
+  NOISE_COLOR_ID,
+  NOISE_PAN_ID,
 } from './web-audio.js';
 import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
@@ -179,10 +181,24 @@ export function mountSynthUi(container, host) {
     paramControls.get(id).push(fn);
   }
 
-  function makeSelect(id, optionsList, extraClass) {
+  // groups: optional [{ label, types: [{ id, name }] }] in menu order; the option values are then the ids.
+  function makeSelect(id, optionsList, extraClass, groups) {
     const sel = document.createElement('select');
     sel.className = 's2-select' + (extraClass ? ' ' + extraClass : '');
-    for (let i = 0; i < optionsList.length; i++) {
+    if (groups) {
+      groups.forEach((grp) => {
+        const og = document.createElement('optgroup');
+        og.label = grp.label;
+        grp.types.forEach((t) => {
+          const opt = document.createElement('option');
+          opt.value = String(t.id);
+          opt.textContent = t.name;
+          og.appendChild(opt);
+        });
+        sel.appendChild(og);
+      });
+    }
+    for (let i = 0; !groups && i < optionsList.length; i++) {
       const opt = document.createElement('option');
       opt.value = String(i);
       opt.textContent = optionsList[i];
@@ -1416,7 +1432,16 @@ export function mountSynthUi(container, host) {
       openSheet({ title: `${oscLabels[o]} · IMPORT WAVETABLE`, content: menu });
     };
     impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
-    impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
+    impBtn('FFT', 'Draw the harmonics of the user wavetable; from another table it starts from that table', async () => {
+      const bank = host.getParam(pBank) | 0;
+      if ((host.getParam(pMode) | 0) === 0 && bank !== 8) {
+        const last = host.getWavetableView(bank, 0).frames - 1;
+        const [a, b] = await Promise.all([host.getWavetableHarmonics(bank, 0, FFT_BINS), host.getWavetableHarmonics(bank, last, FFT_BINS)]);
+        if (a && b) {
+          harmA.set(a);
+          harmB.set(b);
+        }
+      }
       host.pushUndo();
       host.setParam(pMode, 0, false);
       host.setParam(pBank, 8, false);
@@ -1862,6 +1887,11 @@ export function mountSynthUi(container, host) {
   mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: UI_THEME.sig });
   mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: UI_THEME.sig });
   noiseBody.appendChild(noiseKnobs);
+  const noiseTone = document.createElement('div');
+  noiseTone.className = 's2-knob-row';
+  mountParamKnob(noiseTone, NOISE_COLOR_ID, { label: 'COLOR', size: 34, color: UI_THEME.sig });
+  mountParamKnob(noiseTone, NOISE_PAN_ID, { label: 'PAN', size: 34, color: UI_THEME.sig });
+  noiseBody.appendChild(noiseTone);
   noiseCard.appendChild(noiseBody);
   upperRow.appendChild(noiseCard);
 
@@ -2573,10 +2603,27 @@ export function mountSynthUi(container, host) {
 
   const midiBar = document.createElement('div');
   midiBar.className = 's2-clip-edit s2-rec-bar';
+  const barsSel = document.createElement('select');
+  barsSel.className = 's2-select';
+  barsSel.setAttribute('aria-label', 'Bounce length');
+  [1, 2, 4, 8, 16].forEach((n) => {
+    const o = document.createElement('option');
+    o.value = String(n);
+    o.textContent = n === 1 ? '1 bar' : `${n} bars`;
+    o.selected = n === 4;
+    barsSel.appendChild(o);
+  });
+  const bounceBtn = document.createElement('button');
+  bounceBtn.type = 'button';
+  bounceBtn.className = 's2-toggle s2-bounce-btn';
+  bounceBtn.textContent = 'BOUNCE PATTERN → WAV';
+  bounceBtn.title = 'Play the pattern from its start for these bars and record it, with a one-bar tail';
   const midiBtn = document.createElement('button');
   midiBtn.type = 'button';
   midiBtn.className = 's2-toggle s2-midi-btn';
   midiBtn.textContent = 'EXPORT CLIP → MIDI';
+  midiBar.appendChild(barsSel);
+  midiBar.appendChild(bounceBtn);
   midiBar.appendChild(midiBtn);
   recCard.appendChild(midiBar);
 
@@ -2588,7 +2635,7 @@ export function mountSynthUi(container, host) {
   recCard.appendChild(takeList);
   const takesEmpty = document.createElement('div');
   takesEmpty.className = 's2-knob-menu-empty';
-  takesEmpty.textContent = 'No takes yet. Record what you play.';
+  takesEmpty.textContent = 'No takes yet. Record what you play, or bounce the pattern.';
   takeList.appendChild(takesEmpty);
 
   const fmtTime = (sec) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
@@ -2650,6 +2697,20 @@ export function mountSynthUi(container, host) {
     dl.className = 's2-toggle is-cyan s2-take-export';
     dl.textContent = 'EXPORT WAV';
     dl.addEventListener('click', () => saveBlob(blob, (name.value.trim() || 'take').replace(/[^A-Za-z0-9_\- ]+/g, '_') + '.wav'));
+    const toOsc = (label, title, opts) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle s2-take-to-osc';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', () => {
+        const file = new File([blob], (name.value.trim() || 'take') + '.wav', { type: 'audio/wav' });
+        importAndReport(host, [file], { osc: 0, ...opts });
+      });
+      return b;
+    };
+    const toSample = toOsc('→ SAMPLE', 'Load this take into OSC A as a sample', { target: ASSET_TARGET.SAMPLE });
+    const toTable = toOsc('→ WT', 'Turn this take into a wavetable for OSC A', { target: ASSET_TARGET.WAVETABLE, mode: 0 });
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 's2-step-btn';
@@ -2664,6 +2725,8 @@ export function mountSynthUi(container, host) {
     top.className = 's2-take-top';
     top.appendChild(name);
     top.appendChild(info);
+    top.appendChild(toSample);
+    top.appendChild(toTable);
     top.appendChild(dl);
     top.appendChild(del);
     row.appendChild(top);
@@ -2673,6 +2736,26 @@ export function mountSynthUi(container, host) {
     recStatus.textContent = `${name.value} ready (${fmtTime(sec)}).`;
   }
   let recTimer = null;
+  bounceBtn.addEventListener('click', () => {
+    if (host.isRecording()) return;
+    recBtn.disabled = true;
+    bounceBtn.disabled = true;
+    recStatus.textContent = 'Bouncing the pattern in real time…';
+    recTimer = setInterval(() => {
+      recTime.textContent = fmtTime(host.getRecordingSeconds());
+    }, 100);
+    host
+      .bounce(Number(barsSel.value), 1)
+      .then((take) => addTake('Bounce', take))
+      .catch((err) => {
+        recStatus.textContent = 'Could not bounce: ' + (err && err.message ? err.message : err);
+      })
+      .finally(() => {
+        clearInterval(recTimer);
+        recBtn.disabled = false;
+        bounceBtn.disabled = false;
+      });
+  });
   recBtn.addEventListener('click', () => {
     if (host.isRecording()) {
       clearInterval(recTimer);

@@ -26,6 +26,17 @@ pub fn legacy_mix_module(id: u32) -> Option<u8> {
     }
 }
 
+/// Default mixes under the old laws, which factory sounds were written against. The defaults
+/// now keep their dry/wet balance, without the gain; the flanger keeps 0.5, its full-depth comb.
+pub const LEGACY_MIX_DEFAULTS: [(u32, f32); 6] = [
+    (276, 0.28),
+    (286, 0.18),
+    (1443, 0.4),
+    (1449, 0.5),
+    (1454, 0.5),
+    (1459, 0.2),
+];
+
 /// An old mix `m` as (new mix, output gain): the old output `dry_gain * dry + wet_gain * wet`
 /// is `gain * dry_wet(dry, wet, mix)`.
 fn as_dry_wet(dry_gain: f32, wet_gain: f32) -> (f32, f32) {
@@ -62,6 +73,19 @@ impl FxParams {
             (M_REVERB, self.ext[X_REV] >= 0.5),
         ];
         on.iter().filter(|o| o.1).fold(0, |a, o| a | 1 << o.0)
+    }
+
+    /// Converts the mixes of the modules a factory sound switches on, written in the old laws.
+    /// Those it leaves at their default held the old default.
+    pub fn upgrade_factory_mixes(&mut self, params: &[(u32, f32)]) {
+        let on = self.legacy_mix_modules_on();
+        for &(id, v) in &LEGACY_MIX_DEFAULTS {
+            let m = legacy_mix_module(id).unwrap_or(M_DIST);
+            if on & (1 << m) != 0 && !params.iter().any(|p| p.0 == id) {
+                self.set_id(id, v);
+            }
+        }
+        self.upgrade_mix_law(on);
     }
 
     /// Rewrites the mixes of `modules` (bits of module ids), stored under the old laws, into the
@@ -219,6 +243,52 @@ mod tests {
                 assert!(err < 2e-5, "module {m}, old mix {old}: {err}");
             }
         }
+    }
+
+    #[test]
+    fn default_mixes_keep_the_old_dry_wet_balance() {
+        let n = 12_000;
+        for &(id, old) in &LEGACY_MIX_DEFAULTS {
+            let m = legacy_mix_module(id).unwrap();
+            if m == M_FLANGER {
+                continue;
+            }
+            let mut p = only(m);
+            set_mix(&mut p, m, 0.0);
+            let dry = render(&p, n);
+            set_mix(&mut p, m, 1.0);
+            let wet = render(&p, n);
+            let got = render(&only(m), n);
+            let g = convert_legacy_mix(m, old).1;
+            let mut err = 0.0_f32;
+            for i in 0..n {
+                let want = old_law(m, old, dry[i].0, wet[i].0) / g;
+                err = err.max((got[i].0 - want).abs());
+            }
+            assert!(err < 1e-4, "module {m} at its default mix: {err}");
+        }
+    }
+
+    #[test]
+    fn factory_sounds_convert_only_old_law_mixes() {
+        let mut e = crate::BassSynthEngine::new(SR);
+        e.apply_sound(
+            &[(1440, 1.0), (1445, 1.0), (1449, 0.5), (283, 1.0), (286, 0.18)],
+            &[],
+            &[],
+        );
+        assert!((e.get_param(1443) - 0.2).abs() < 1e-6);
+        assert!((e.get_param(1449) - 1.0 / 3.0).abs() < 1e-6);
+        assert!((e.get_param(2021) - 20.0 * 1.5_f32.log10()).abs() < 1e-5);
+        assert!((e.get_param(286) - 0.18 / 1.18).abs() < 1e-6);
+        assert!((e.get_param(2019) - 20.0 * 1.18_f32.log10()).abs() < 1e-5);
+        e.apply_sound(&[(1440, 1.0), (1445, 1.0)], &[], &[]);
+        assert!((e.get_param(1443) - 0.2).abs() < 1e-6);
+        assert!((e.get_param(1449) - 1.0 / 3.0).abs() < 1e-6);
+        assert!((e.get_param(2021) - 20.0 * 1.5_f32.log10()).abs() < 1e-5);
+        e.apply_sound(&[], &[], &[]);
+        assert_eq!(e.get_param(1454), FxParams::default().ext[X_PHA + 4]);
+        assert_eq!(e.get_param(2021), 0.0);
     }
 
     #[test]

@@ -1298,20 +1298,6 @@ pub struct OscState {
     plain_warps: bool,
 }
 
-/// PHASE RAND from which unison voices other than the first start anywhere in the cycle: voices
-/// starting nearly in phase sum to a loud, comb-filtered onset. RAND 0 keeps them all at PHASE.
-const UNI_RAND_FULL: f32 = 0.15;
-
-/// How far into the cycle RAND lets voice `v` of `n` start.
-#[inline(always)]
-fn rand_span(rand: f32, v: usize, n: usize) -> f32 {
-    if n > 1 && v > 0 {
-        (rand / UNI_RAND_FULL).min(1.0)
-    } else {
-        rand
-    }
-}
-
 /// The knobs a note's start placement depends on.
 type PlaceKey = (f32, f32, f32, f32, bool);
 
@@ -1386,10 +1372,9 @@ impl OscState {
     /// `keep_phase`: the voice was still sounding, so the wavetable phase carries on.
     pub fn note_on(&mut self, params: &OscParams, rng: &mut Rng, keep_phase: bool) {
         if !keep_phase {
-            let n = params.unison.clamp(1, MAX_UNISON);
-            for (v, (p, d)) in self.phases.iter_mut().zip(&mut self.phase_draw).enumerate() {
+            for (p, d) in self.phases.iter_mut().zip(&mut self.phase_draw) {
                 *d = rng.next_f32();
-                *p = (params.phase + *d * rand_span(params.phase_rand, v, n)).rem_euclid(1.0);
+                *p = (params.phase + *d * params.phase_rand).rem_euclid(1.0);
             }
             self.phase_ref = (params.phase, params.phase_rand);
             self.wt_smooth = f32::NAN;
@@ -1485,10 +1470,8 @@ impl OscState {
         if now != self.phase_ref {
             // NaN: no note has set the phases yet, there is nothing to shift
             if !self.phase_ref.0.is_nan() {
-                let n = params.unison.clamp(1, MAX_UNISON);
-                let dp = now.0 - self.phase_ref.0;
-                for (v, (p, d)) in self.phases.iter_mut().zip(&self.phase_draw).enumerate() {
-                    let dr = rand_span(now.1, v, n) - rand_span(self.phase_ref.1, v, n);
+                let (dp, dr) = (now.0 - self.phase_ref.0, now.1 - self.phase_ref.1);
+                for (p, d) in self.phases.iter_mut().zip(&self.phase_draw) {
                     *p = (*p + dp + d * dr).rem_euclid(1.0);
                 }
             }
@@ -2765,7 +2748,8 @@ fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
 #[inline(always)]
 fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) -> f64 {
     let len = hi - lo;
-    if len <= 0.0 || !mode.needs_cycle() {
+    // Outside the loop (the opening before LOOP START) plays as recorded.
+    if len <= 0.0 || !mode.needs_cycle() || pos < lo || pos > hi {
         return pos;
     }
     let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
@@ -2782,7 +2766,7 @@ fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) 
 #[inline(always)]
 fn opposite_pos(pos: f64, lo: f64, hi: f64) -> f64 {
     let len = hi - lo;
-    if len <= 0.0 {
+    if len <= 0.0 || pos < lo || pos > hi {
         pos
     } else {
         lo + (pos - lo + 0.5 * len).rem_euclid(len)
@@ -3087,6 +3071,8 @@ pub enum NoiseType {
     SubClick = 3,
     /// The loaded noise sample (`NoiseSample`).
     Sample = 4,
+    /// -6 dB an octave above 20 Hz.
+    Brown = 5,
 }
 
 impl NoiseType {
@@ -3096,6 +3082,7 @@ impl NoiseType {
             2 => Self::Crackle,
             3 => Self::SubClick,
             4 => Self::Sample,
+            5 => Self::Brown,
             _ => Self::White,
         }
     }
@@ -3167,6 +3154,9 @@ const PINK_LOW_HZ: f32 = 20.0;
 /// Ratio between successive poles (a zero sits halfway between, in log frequency).
 const PINK_SPACING: f32 = 3.0;
 const PINK_GAIN: f32 = 30.9;
+const BROWN_HZ: f32 = 20.0;
+/// The pink noise's RMS at 48 kHz.
+const BROWN_GAIN: f32 = 61.8;
 
 /// Corner of the one-pole that splits the noise into the COLOR tilt's low and high bands.
 const NOISE_COLOR_PIVOT_HZ: f32 = 1150.0;
@@ -3179,6 +3169,9 @@ pub struct NoiseState {
     pink_sr: f32,
     pink_c: [[f32; 3]; PINK_SECTIONS],
     pink_s: [[f32; 2]; PINK_SECTIONS],
+    /// Brown: the one-pole's state, and its coefficient with the rate it was worked out for.
+    brown: f32,
+    brown_c: (f32, f32),
     lp: f32,
     /// One-pole low band of the COLOR tilt.
     tone: f32,
@@ -3225,6 +3218,16 @@ impl NoiseState {
         }
         // the same loudness at 48 kHz as before; white noise spreads over more Hz at higher rates
         x * PINK_GAIN * (sample_rate / 48_000.0).sqrt()
+    }
+
+    /// White noise through a one-pole at 20 Hz: -6 dB an octave above it at any rate.
+    #[inline(always)]
+    fn brown(&mut self, white: f32, sample_rate: f32) -> f32 {
+        if self.brown_c.0 != sample_rate {
+            self.brown_c = (sample_rate, 1.0 - (-TAU * BROWN_HZ / sample_rate.max(1.0)).exp());
+        }
+        self.brown += self.brown_c.1 * (white - self.brown);
+        self.brown * BROWN_GAIN * (sample_rate / 48_000.0).sqrt()
     }
 
     /// Sample type: looped from a random start (RAND), or once from the start when one-shot;
@@ -3285,6 +3288,7 @@ impl NoiseState {
         let raw = match params.kind {
             NoiseType::White => white,
             NoiseType::Pink => self.pink(white, sample_rate),
+            NoiseType::Brown => self.brown(white, sample_rate),
             NoiseType::Crackle => {
                 if rng.next_f32() < 0.015 {
                     rng.next_bipolar() * 2.5
@@ -3385,6 +3389,30 @@ mod sample_region_tests {
                 .0
             })
             .collect()
+    }
+
+    #[test]
+    fn a_position_warp_plays_the_opening_before_the_loop() {
+        for mode in [
+            WarpMode::BendPlus,
+            WarpMode::Flip,
+            WarpMode::Mirror,
+            WarpMode::AsymMinus,
+        ] {
+            let p = OscParams {
+                smp_loop_start: 0.5,
+                smp_loop_end: 1.0,
+                warp1_mode: mode,
+                warp1_amt: 0.7,
+                ..params(SampleLoop::Forward)
+            };
+            let out = render(&p, 36.0, 2000);
+            let top = out[100..].iter().cloned().fold(f32::MIN, f32::max);
+            assert!(
+                top < 0.505,
+                "{mode:?}: the opening read up to {top}, the loop starts at 0.5"
+            );
+        }
     }
 
     #[test]
@@ -4400,7 +4428,7 @@ mod osc_panel_tests {
     }
 
     #[test]
-    fn unison_starts_at_its_steady_level_with_the_default_phase_rand() {
+    fn default_unison_keeps_a_steady_fundamental_from_note_to_note() {
         let p = OscParams {
             unison: 16,
             level: 1.0,
@@ -4408,25 +4436,26 @@ mod osc_panel_tests {
         };
         let lib = SampleLibrary::new();
         let wt = WavetableLibrary::new();
-        let (mut head, mut tail) = (0.0_f32, 0.0_f32);
-        for seed in 1..33 {
+        let fund = |p: &OscParams, seed: u32| {
             let mut rng = Rng::new(seed);
             let mut osc = OscState::new();
-            osc.note_on(&p, &mut rng, false);
-            let out: Vec<f32> = (0..4 * 48_000)
+            osc.note_on(p, &mut rng, false);
+            let out: Vec<f32> = (0..48_000)
                 .map(|_| {
-                    osc.process_sample(&p, 55.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, 48_000.0, &mut rng)
+                    osc.process_sample(p, 55.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng)
                         .0
                 })
                 .collect();
-            head += rms(&out[..2400]).powi(2);
-            tail += rms(&out[96_000..]).powi(2);
+            20.0 * tone(&out[4_800..], 55.0).log10()
+        };
+        let aligned = fund(&OscParams { phase_rand: 0.0, ..p }, 1);
+        for seed in 1..33 {
+            let f = fund(&p, seed);
+            assert!(
+                f > aligned - 3.0,
+                "note {seed}: fundamental {f} dB, {aligned} dB with the voices aligned"
+            );
         }
-        let onset = 10.0 * (head / tail).log10();
-        assert!(
-            onset.abs() < 3.0,
-            "the first 50 ms carry {onset} dB of the steady power over 32 notes"
-        );
     }
 
     #[test]
@@ -5041,6 +5070,23 @@ mod noise_tests {
                 assert!((-3.8..-2.2).contains(&slope), "{sr}: {slope} dB/octave, bands {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn brown_noise_falls_six_db_an_octave_at_the_pink_level() {
+        for sr in [48_000.0, 96_000.0] {
+            let x = noise_at(NoiseType::Brown, 0.5, sr, 1 << 19);
+            let b: Vec<f64> = [100.0, 400.0, 1600.0].iter().map(|&f| band_db(&x, sr, f)).collect();
+            for w in b.windows(2) {
+                let slope = (w[1] - w[0]) / 2.0;
+                assert!((-6.6..-5.4).contains(&slope), "{sr}: {slope} dB/octave, bands {b:?}");
+            }
+            let rms = |v: &[f32]| (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt();
+            let pink = noise_at(NoiseType::Pink, 0.5, sr, 1 << 19);
+            let db = 20.0 * (rms(&x) / rms(&pink)).log10();
+            assert!(db.abs() < 1.5, "{sr}: brown sits {db} dB from pink");
+        }
+        assert_eq!(NoiseType::from_u8(5), NoiseType::Brown);
     }
 
     #[test]

@@ -102,6 +102,36 @@ fn every(step: u32, notes: &[u8]) -> Vec<(u32, u8)> {
 // ---- clip ----
 
 #[test]
+fn a_bounce_plays_the_pattern_from_its_start_for_its_bars_then_captures_the_release() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(8, 1.0);
+    run(&mut e, 1000);
+    let mut cap = crate::capture::Capture::new(128);
+    let t0 = mark(&mut e);
+    let bar = 16 * STEP as usize;
+    assert_eq!(e.start_bounce(&mut cap, 2.0, 0.5), (2 * bar + bar / 2) as u64);
+    let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
+    let mut take = Vec::new();
+    let mut playing_at = Vec::new();
+    while cap.is_active() {
+        e.process_captured(&mut cap, &mut l, &mut r);
+        playing_at.push(e.get_param(8));
+        if cap.take() > 0 {
+            take.extend_from_slice(cap.left());
+        }
+    }
+    assert_eq!(take.len(), 2 * bar + bar / 2);
+    assert_eq!(ons(&e, t0, SRC_CLIP), every(STEP, &[60, 61, 62, 63].repeat(8)));
+    assert!(offs(&e, t0, SRC_CLIP).iter().all(|o| o.0 <= (2 * bar) as u32));
+    assert_eq!(playing_at[2 * bar / 128 - 1], 1.0);
+    assert_eq!(playing_at[2 * bar / 128], 0.0);
+    let peak = |s: &[f32]| s.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+    assert!(peak(&take[..2 * bar]) > 0.01);
+    assert!(peak(&take[take.len() - 4800..]) < 0.1 * peak(&take[..2 * bar]));
+}
+
+#[test]
 fn clip_notes_come_out_with_their_time_pitch_velocity_and_length() {
     let mut e = eng();
     set_clip(&mut e, 4, &[(0, 2, 36), (4, 4, 43)]);

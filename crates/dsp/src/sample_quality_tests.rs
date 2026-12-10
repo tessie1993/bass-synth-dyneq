@@ -558,3 +558,45 @@ fn tempo_lock_scales_the_granular_scan_not_the_grain_pitch() {
     let slope = |x: &[f32]| (x[3000] - x[2000]) / 1000.0;
     assert!((slope(&a) - slope(&b)).abs() < 1e-7, "{} vs {}", slope(&a), slope(&b));
 }
+
+#[test]
+fn a_position_warp_leaves_the_audio_before_the_loop_start_alone() {
+    use crate::osc::WarpMode;
+    let lib = user_lib(&ramp(4800));
+    let dry = OscParams {
+        smp_loop_start: 0.5,
+        smp_loop_end: 0.9,
+        ..sample_params(OscMode::Sample, SampleLoop::Forward)
+    };
+    let a = play(&dry, &lib, SAMPLE_ROOT_DEFAULT, 2200, |_| {});
+    assert!(a[2100] > 0.4, "dry plays the opening ramp: {}", a[2100]);
+    let mut fails = Vec::new();
+    for m in 0..64u8 {
+        let mode = WarpMode::from_u8(m);
+        if mode == WarpMode::Off || !mode.needs_cycle() {
+            continue;
+        }
+        let warped = OscParams {
+            warp1_mode: mode,
+            warp1_amt: 0.6,
+            ..dry
+        };
+        let b = play(&warped, &lib, SAMPLE_ROOT_DEFAULT, 2200, |_| {});
+        let worst = a[100..]
+            .iter()
+            .zip(&b[100..])
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f32::max);
+        if worst >= 1e-3 {
+            fails.push(format!(
+                "{mode:?}: {worst:.3} (at 1000: {:.3} vs {:.3})",
+                b[1000], a[1000]
+            ));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "the warp changed the opening before the loop:\n{}",
+        fails.join("\n")
+    );
+}

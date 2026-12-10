@@ -30,6 +30,8 @@ import {
   faderDbPos,
   moduleSourceId,
   MOD_DEST_GROUPS,
+  NOISE_COLOR_ID,
+  NOISE_PAN_ID,
 } from './web-audio.js';
 import { openSheet, makeCollapsible, mountCardsWhenPhone, hscrollStrip } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
@@ -767,7 +769,7 @@ export function buildMixPage(ctx) {
 
     makeSends(strip, c);
     const { bottom, knobs } = makeBottom(strip);
-    const panId = c === 0 ? PARAM_ID.SUB_PAN : c === 4 ? 0 : oscParam(c - 1, 17);
+    const panId = c === 0 ? PARAM_ID.SUB_PAN : c === 4 ? NOISE_PAN_ID : oscParam(c - 1, 17);
     if (panId) mountParamKnob(knobs, panId, { label: 'PAN', size: 34, color: UI_THEME.ink2, format: panFmt });
     else knobs.appendChild(pgEl('span', 'pg-strip-na', 'NO PAN'));
     const levelId = c === 0 ? PARAM_ID.SUB_LEVEL : c === 4 ? PARAM_ID.NOISE_LEVEL : oscParam(c - 1, 18);

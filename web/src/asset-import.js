@@ -6,7 +6,7 @@
 import { openSheet } from './ui-shell.js';
 import { PARAM_ID, oscParam } from './web-audio.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile, storeWriteBytes, storeReadBytes } from './file-store.js';
-import { storeImportedItem } from './ref-preset-import.js';
+import { storeImportedItem, appendImportList } from './ref-preset-import.js';
 import { askPersistence } from './device-store.js';
 
 // Where audio goes (the Rust engine's Target codes).
@@ -637,30 +637,17 @@ function _aiRow(r) {
   stat.textContent = _aiStat(r);
   sum.append(title, stat);
   row.appendChild(sum);
-  const addList = (head, items) => {
-    if (!items || !items.length) return;
-    const h = document.createElement('div');
-    h.className = 'rpi-head';
-    h.textContent = head;
-    const ul = document.createElement('ul');
-    for (const t of items) {
-      const li = document.createElement('li');
-      li.textContent = t;
-      ul.appendChild(li);
-    }
-    row.append(h, ul);
-  };
   if (r.kind !== 'error') {
     const where = [r.placed, _AI_WHERE[r.kind] ? `kept in ${_AI_WHERE[r.kind]}` : ''].filter(Boolean);
-    addList('Where it went', where);
-    addList('Not stored', r.notStored);
-    addList('Notes', r.notes);
-    addList('Approximated', r.approx);
-    addList('Dropped', r.dropped);
+    appendImportList(row, 'Where it went', where);
+    appendImportList(row, 'Not stored', r.notStored);
+    appendImportList(row, 'Notes', r.notes);
+    appendImportList(row, 'Approximated', r.approx);
+    appendImportList(row, 'Dropped', r.dropped);
     if ((r.notStored && r.notStored.length) || (r.dropped && r.dropped.length)) row.open = true;
   } else {
-    if (r.path && r.path !== r.name) addList('File', [r.path]);
-    addList('What the file holds', r.notes);
+    if (r.path && r.path !== r.name) appendImportList(row, 'File', [r.path]);
+    appendImportList(row, 'What the file holds', r.notes);
   }
   return row;
 }

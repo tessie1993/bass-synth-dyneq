@@ -611,6 +611,23 @@ pub fn set_param(envs: &mut [EnvParams; NUM_ENVS], id: u32, v: f32) -> bool {
     true
 }
 
+/// Every param id of envelope `env`: A, H, D, S, R, delay, curve offset, loop, the stage curves, then the extras.
+pub fn param_ids_of(env: usize) -> impl Iterator<Item = u32> {
+    (0..8)
+        .map(move |k| base_id(env) + k)
+        .chain((0..3).map(move |s| curve_id(env, s)))
+        .chain((0..8).map(move |k| extra_id(env, k)))
+}
+
+/// Envelope `env`'s params rebuilt from `value(id)`, for a page model that holds param values but runs no engine.
+pub fn params_from(env: usize, value: impl Fn(u32) -> f32) -> EnvParams {
+    let mut envs = [EnvParams::default(); NUM_ENVS];
+    for id in param_ids_of(env) {
+        set_param(&mut envs, id, value(id));
+    }
+    envs[env]
+}
+
 pub fn get_param(envs: &[EnvParams; NUM_ENVS], id: u32) -> Option<f32> {
     let b = |on: bool| if on { 1.0 } else { 0.0 };
     if let Some((i, k)) = env_of(id) {

@@ -92,7 +92,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       prev = r;
       if (c.out) results.push({ r, data: this._out(c, r) });
       else results.push(r);
-      if (c.call === 'capture_start') this.capturing = true;
+      if (c.call === 'capture_start' || c.call === 'capture_bounce') this.capturing = true;
       if (c.call === 'capture_stop') {
         this.capturing = false;
         this._postCapture(true);
@@ -138,9 +138,14 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, ack: this.ack });
   }
 
-  // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread.
+  // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread; a bounce take
+  // that ended by itself sends its last chunk as done.
   _postCapture(done) {
     const ex = this.ex;
+    if (!done && ex.capture_active && !ex.capture_active(this.ptr)) {
+      done = true;
+      this.capturing = false;
+    }
     const n = ex.capture_take(this.ptr);
     if (!n && !done) return;
     const l = this._f32(ex.capture_ptr(this.ptr, 0), n).slice();

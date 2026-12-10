@@ -1012,3 +1012,61 @@ fn param_meta_carries_the_envelope_taper() {
         assert!(near(to_norm(m, from_norm(m, n)), n, 1e-5));
     }
 }
+
+#[test]
+fn params_from_values_match_the_engine_envelope() {
+    let ids = crate::history::param_ids();
+    for env in 0..NUM_ENVS {
+        let mut envs = [EnvParams::default(); NUM_ENVS];
+        let p = &mut envs[env];
+        p.attack_ms = 37.0 + env as f32;
+        p.hold_ms = 5.0;
+        p.decay_ms = 820.0;
+        p.sustain = 0.42;
+        p.release_ms = 1300.0;
+        p.delay_ms = 12.0;
+        p.curve = -0.3;
+        p.looping = true;
+        p.atk_curve = 20.0;
+        p.dec_curve = 70.0;
+        p.rel_curve = 90.0;
+        p.start = 0.25;
+        p.end = 0.1;
+        p.steal_restart = true;
+        for bpm in [false, true] {
+            envs[env].bpm_sync = bpm;
+            envs[env].divs = [3, 5, 7, 9];
+            for id in param_ids_of(env) {
+                assert!(
+                    ids.binary_search(&id).is_ok(),
+                    "env {env} param {id} is not in the snapshot"
+                );
+            }
+            let q = params_from(env, |id| get_param(&envs, id).unwrap());
+            let mut back = [EnvParams::default(); NUM_ENVS];
+            back[env] = q;
+            for id in param_ids_of(env) {
+                assert_eq!(get_param(&back, id), get_param(&envs, id), "env {env} param {id}");
+            }
+            for field in 0..KNOB_FIELDS {
+                assert_eq!(knob_param(env, &q, field), knob_param(env, &envs[env], field));
+                let pos = knob_pos(
+                    env,
+                    &envs[env],
+                    field,
+                    get_param(&envs, knob_param(env, &envs[env], field)).unwrap(),
+                );
+                assert_eq!(
+                    knob_pos(env, &q, field, get_param(&back, knob_param(env, &q, field)).unwrap()),
+                    pos
+                );
+                for db in [false, true] {
+                    let (mut a, mut b) = (String::new(), String::new());
+                    knob_readout(env, &q, field, pos, db, &mut a);
+                    knob_readout(env, &envs[env], field, pos, db, &mut b);
+                    assert_eq!(a, b);
+                }
+            }
+        }
+    }
+}
