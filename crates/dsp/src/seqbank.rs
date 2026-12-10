@@ -1368,7 +1368,7 @@ mod tests {
         ]);
         assert!(c.set_lane(1, &[(4, 10), (6, 60), (11, 90)]));
         assert!(c.wrap(1, 3, 6));
-        let at: Vec<(u8, u8, bool)> = c.notes.iter().map(|n| (n.s, n.p, n.m)).collect();
+        let at: Vec<(u16, u8, bool)> = c.notes.iter().map(|n| (n.s, n.p, n.m)).collect();
         assert_eq!(at, [(0, 30, false), (2, 41, true), (6, 42, false), (8, 40, false)]);
         let pts: Vec<(u8, u8)> = c.lane_points(1).iter().map(|p| (p.tick, p.value)).collect();
         assert_eq!(pts, [(2, 60), (7, 90), (10, 10)]);

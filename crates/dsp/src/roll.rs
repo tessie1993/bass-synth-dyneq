@@ -360,7 +360,7 @@ impl Roll {
         let len16 = self.len / 2;
         let p = ClipParams {
             loop_start: self.start as u8,
-            loop_end: self.loop_end as u8,
+            loop_end: self.loop_end as u16,
             ..ClipParams::default()
         };
         let (lo, hi) = p.loop_ticks(self.len);

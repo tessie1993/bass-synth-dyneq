@@ -660,7 +660,7 @@ mod tests {
             let n = roll_mark_menu(h);
             assert!(hr(h).text_in(n).contains("Wrap Clip to Begin Here\t1"));
             assert_eq!(roll_wrap(h), 1);
-            let starts: Vec<u8> = hr(h).banks.active_clip().notes.iter().map(|n| n.s).collect();
+            let starts: Vec<u16> = hr(h).banks.active_clip().notes.iter().map(|n| n.s).collect();
             assert_eq!(starts, [0, 24]);
             assert_eq!(hr(h).roll.roll.marks(), [16, 0]);
             assert_eq!(roll_step(h, 1), 1, "one note-history step takes it back");
