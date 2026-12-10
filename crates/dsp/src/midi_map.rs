@@ -43,6 +43,9 @@ pub enum MidiAction {
 pub struct MidiMap {
     cc: [u32; CC_COUNT],
     learn: Option<u32>,
+    pedal: bool,
+    /// Notes whose key came up while the sustain pedal was down.
+    sustained: u128,
 }
 
 impl Default for MidiMap {
@@ -60,6 +63,8 @@ impl MidiMap {
         Self {
             cc: [UNMAPPED; CC_COUNT],
             learn: None,
+            pedal: false,
+            sustained: 0,
         }
     }
 
@@ -153,18 +158,24 @@ impl MidiMap {
     }
 
     /// Decodes one MIDI message into `out`. `arp_on` is the ARP switch: the sustain pedal latches the arp
-    /// while it is on and otherwise releases every note when it comes up.
+    /// while it is on; otherwise keys let go while it is down keep sounding until it comes up.
     pub fn handle(&mut self, msg: &[u8], arp_on: bool, out: &mut Vec<MidiAction>) {
         if msg.len() < 2 {
             return;
         }
         let d1 = msg[1];
         let d2 = msg.get(2).copied().unwrap_or(0);
+        let bit = 1u128 << (d1 & 0x7f);
+        let hold = self.pedal && !arp_on;
         match msg[0] & 0xf0 {
-            0x90 if d2 > 0 => out.push(MidiAction::NoteOn {
-                note: d1,
-                velocity: unit(d2),
-            }),
+            0x90 if d2 > 0 => {
+                self.sustained &= !bit;
+                out.push(MidiAction::NoteOn {
+                    note: d1,
+                    velocity: unit(d2),
+                })
+            }
+            0x90 | 0x80 if hold => self.sustained |= bit,
             0x90 => out.push(MidiAction::NoteOff {
                 note: d1,
                 velocity: None,
@@ -210,14 +221,23 @@ impl MidiMap {
             });
         }
         if learned.is_none() && cc == CC_SUSTAIN {
+            let down = value >= 64;
             if arp_on {
                 out.push(MidiAction::Param {
                     id: PARAM_ARP_LATCH,
-                    value: if value >= 64 { 1.0 } else { 0.0 },
+                    value: if down { 1.0 } else { 0.0 },
                 });
-            } else if value < 64 {
+            } else if !down && self.sustained != 0 {
+                for note in 0..128u8 {
+                    if self.sustained & (1u128 << note) != 0 {
+                        out.push(MidiAction::NoteOff { note, velocity: None });
+                    }
+                }
+            } else if !down {
                 out.push(MidiAction::AllNotesOff);
             }
+            self.sustained = 0;
+            self.pedal = down && !arp_on;
         }
     }
 }
@@ -279,6 +299,40 @@ mod tests {
         assert_eq!(run(&mut m, &[0xb0, 64, 0], true), [param(1506, 0.0)]);
         assert!(run(&mut m, &[0xb0, 64, 127], false).is_empty());
         assert_eq!(run(&mut m, &[0xb0, 64, 63], false), [MidiAction::AllNotesOff]);
+    }
+
+    #[test]
+    fn the_sustain_pedal_holds_released_keys_until_it_comes_up() {
+        let mut m = MidiMap::new();
+        let on = |note| MidiAction::NoteOn { note, velocity: 1.0 };
+        assert!(run(&mut m, &[0xb0, 64, 127], false).is_empty());
+        assert_eq!(run(&mut m, &[0x90, 48, 127], false), [on(48)]);
+        assert_eq!(run(&mut m, &[0x90, 52, 127], false), [on(52)]);
+        assert_eq!(run(&mut m, &[0x90, 55, 127], false), [on(55)]);
+        assert!(
+            run(&mut m, &[0x80, 48, 0], false).is_empty(),
+            "a key let go under the pedal keeps sounding"
+        );
+        assert!(run(&mut m, &[0x90, 52, 0], false).is_empty());
+        assert_eq!(
+            run(&mut m, &[0x90, 48, 127], false),
+            [on(48)],
+            "a held note struck again"
+        );
+        assert!(run(&mut m, &[0x80, 48, 0], false).is_empty());
+        assert_eq!(
+            run(&mut m, &[0xb0, 64, 0], false),
+            [off(48, None), off(52, None)],
+            "55 is still held"
+        );
+        assert_eq!(run(&mut m, &[0x80, 55, 0], false), [off(55, Some(0.0))]);
+        assert_eq!(run(&mut m, &[0x80, 60, 0], true), [off(60, Some(0.0))]);
+        assert_eq!(run(&mut m, &[0xb0, 64, 127], true), [param(1506, 1.0)]);
+        assert_eq!(
+            run(&mut m, &[0x80, 60, 0], true),
+            [off(60, Some(0.0))],
+            "the pedal latches the arp instead"
+        );
     }
 
     #[test]
