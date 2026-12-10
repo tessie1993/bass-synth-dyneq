@@ -64,6 +64,23 @@ fn filter_library_shape() {
     }
 }
 
+// A preset loads the menu's Normal type, never its (legacy) twin kept only for old patches.
+#[test]
+fn filter_presets_use_current_types() {
+    use crate::filter::{SynthFilterType, FILTER_TYPE_INFO};
+    for p in FILTER_PRESETS {
+        let t = p.params.iter().find(|x| x.0 == 1).map(|x| x.1).unwrap();
+        let name = SynthFilterType::from_u8(t as u8).info().name;
+        if let Some(base) = name.strip_suffix(" (legacy)") {
+            assert!(
+                !FILTER_TYPE_INFO.iter().any(|i| i.name == base && i.group == "Normal"),
+                "{} loads {name}, not {base}",
+                p.name
+            );
+        }
+    }
+}
+
 fn allowed(id: u32, f: usize) -> bool {
     let (ei, _, li, _) = filter_mod_sources(f);
     let (ei, li) = (ei as u32, li as u32);
