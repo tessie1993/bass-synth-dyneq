@@ -78,6 +78,7 @@ import { mountLibrary } from './ui-library.js';
 import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage, pgOncePerFrame } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
 import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
+import { attachResize } from './ui-resize.js';
 
 // Display lists of the Rust engine (crates/dsp/src/osc_view.rs): DISPLAY_ITEM records painted as they come
 const POINTER = rustIds('POINTER');
@@ -1532,6 +1533,16 @@ export function mountSynthUi(container, host) {
     wtBadge.className = 's2-wt-badge';
     wtWrap.appendChild(wtBadge);
     src.appendChild(wtWrap);
+    attachResize({
+      host,
+      area: 'wt',
+      label: 'wavetable display',
+      target: wtCanvas,
+      place: (el) => src.appendChild(el),
+      apply: (px) => {
+        wtCanvas.style.height = px ? px + 'px' : '';
+      },
+    });
     // Multisample: the display the Rust side lays out; a tap switches between zone map and waveform
     const isMs = () => Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE;
     const msView = createInstrumentView(host, o, wtCanvas.width, wtCanvas.height, () => drawOscDisplay(), () => isMs() && card.isConnected);
@@ -2030,6 +2041,16 @@ export function mountSynthUi(container, host) {
   envCanvas.className = 's2-env-canvas';
   envCanvas.style.touchAction = 'none';
   envCard.appendChild(envCanvas);
+  attachResize({
+    host,
+    area: 'env',
+    label: 'envelope graph',
+    target: envCanvas,
+    place: (el) => envCard.appendChild(el),
+    apply: (px) => {
+      envCanvas.style.height = px ? px + 'px' : '';
+    },
+  });
 
   const ENV_KNOB_LABELS = ['ATK', 'HOLD', 'DEC', 'SUS', 'REL', 'DELAY', 'START', 'END'];
   const ENV_LEVEL_FIELDS = [3, 6, 7];

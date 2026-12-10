@@ -5,7 +5,8 @@ import { UI_THEME } from './ui-theme.js';
 import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText, wheelSourceId } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { SEQ_ID } from './seq-data.js';
-import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
+import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive, onLayoutReset } from './ui-shell.js';
+import { attachResize } from './ui-resize.js';
 import { ASSET_TARGET, currentTuning, importAndReport, onAssetChange, pickFiles, useTuning } from './asset-import.js';
 
 // modHooks.registerModSource makes the mod wheel's tab a modulation source (mod-assign.js)
@@ -427,6 +428,18 @@ export function mountKeyboardBar(container, host, modHooks) {
       if (!dockStored && !localStorageHasDock()) applyDock(landscapeMq.matches ? 'hidden' : dockSize, false);
     });
   }
+  // Reset layout: the dock as it starts with nothing stored
+  onLayoutReset(() => {
+    try {
+      localStorage.removeItem(DOCK_KEY);
+      localStorage.removeItem(DOCK_SIZE_KEY);
+    } catch (_) {}
+    dockStored = null;
+    dockSize = 'full';
+    applyDock(landscapeMq && landscapeMq.matches ? 'hidden' : 'full', false);
+  });
+  // Keyboard height from its drag handle (ui-resize.js); a compact size is the COMPACT dock
+  let kbSize = null;
   // Shown size, in the settings sheet: the dock bar keeps a single show / hide toggle
   const sizeGrp = document.createElement('div');
   sizeGrp.className = 'kb-group kb-size-grp';
@@ -440,6 +453,7 @@ export function mountKeyboardBar(container, host, modHooks) {
     const b = mkBtn('s2-toggle is-cyan kb-size-btn', text, '');
     b.setAttribute('role', 'radio');
     b.addEventListener('click', () => {
+      if (v === 'full' && kbSize && kbSize.compact()) kbSize.reset();
       dockSize = v;
       applyDock(dockState === 'hidden' ? 'hidden' : v, true);
     });
@@ -735,7 +749,11 @@ export function mountKeyboardBar(container, host, modHooks) {
     buildKeyboardKeys();
   });
   pianoGrp.appendChild(sizeBtn);
-  pianoGrp.appendChild(prefToggle('TALL', 'tall', 'kb-tall-btn'));
+  const tallBtn = prefToggle('TALL', 'tall', 'kb-tall-btn');
+  tallBtn.addEventListener('click', () => {
+    if (kbSize) kbSize.reset();
+  });
+  pianoGrp.appendChild(tallBtn);
   pianoGrp.appendChild(prefToggle('VEL', 'vel', 'kb-vel-btn'));
   pianoGrp.appendChild(prefToggle('NAMES', 'names', 'kb-names-btn'));
   topStrip.appendChild(pianoGrp);
@@ -991,6 +1009,19 @@ export function mountKeyboardBar(container, host, modHooks) {
   buildKeyboardKeys();
   syncAll();
   applyDock(dockState, false);
+  kbSize = attachResize({
+    host,
+    area: 'keys',
+    label: 'keyboard',
+    target: keysOuter,
+    place: (el) => root.insertBefore(el, playArea),
+    apply: (px, is, user) => {
+      if (px) root.style.setProperty('--kb-keys-h', px + 'px');
+      else root.style.removeProperty('--kb-keys-h');
+      root.toggleAttribute('data-sized', !!px);
+      if (user && dockState !== 'hidden' && is.compact !== (dockState === 'mini')) applyDock(is.compact ? 'mini' : 'full', true);
+    },
+  });
 
   return {
     syncAll,

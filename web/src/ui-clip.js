@@ -12,6 +12,7 @@ import {
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
 import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './web-audio.js';
 import { setAssetHandler } from './asset-import.js';
+import { attachResize } from './ui-resize.js';
 
 // Display list layout and sizes of crates/dsp/src/roll.rs (VIEW_HEAD, READOUT_W / _H, TOUCH_TAB_W / _H)
 const VIEW_HEAD = 26;
@@ -119,12 +120,7 @@ export function mountClipUi(ctx) {
   viewGrp.appendChild(foldBtn);
   const bigBtn = seqBtn('s2-toggle is-green sq-big', 'BIG', 'A taller roll');
   bigBtn.setAttribute('aria-pressed', 'false');
-  bigBtn.addEventListener('click', () => {
-    const on = clipEl.dataset.roll !== 'big';
-    clipEl.dataset.roll = on ? 'big' : '';
-    bigBtn.classList.toggle('is-active', on);
-    bigBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
+  bigBtn.addEventListener('click', () => rollSize.toggleBig());
   group('sq-tb-size', 'Roll size').appendChild(bigBtn);
   // openers of the inspector where it is a drawer over the roll
   const panelGrp = group('sq-tb-panels', 'Panels');
@@ -161,6 +157,21 @@ export function mountClipUi(ctx) {
 
   const canvasBox = seqEl('div', 'sq-roll-box');
   rollWrap.appendChild(canvasBox);
+  // Roll height: a drag handle under it, and BIG as one of its sizes (ui-resize.js)
+  const rollSize = attachResize({
+    host,
+    area: 'roll',
+    label: 'piano roll',
+    target: canvasBox,
+    place: (el) => rollWrap.appendChild(el),
+    apply: (px, is) => {
+      canvasBox.style.minHeight = px ? px + 'px' : '';
+      canvasBox.toggleAttribute('data-sized', !!px);
+      clipEl.dataset.roll = is.big ? 'big' : '';
+      bigBtn.classList.toggle('is-active', is.big);
+      bigBtn.setAttribute('aria-pressed', is.big ? 'true' : 'false');
+    },
+  });
   const canvas = seqEl('canvas', 'sq-roll');
   canvas.style.touchAction = 'none';
   canvas.tabIndex = 0;
