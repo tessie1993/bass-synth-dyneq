@@ -975,7 +975,22 @@ pub struct Inputs {
     drags: Vec<(u32, Knob)>,
     /// Samples rendered since the last report to the page.
     since_report: u64,
+    hold: Option<Hold>,
 }
+
+/// A held step button: `delta` again at sample `next`, every `HOLD_RATE_MS`, until sample `until`.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    id: u32,
+    delta: f32,
+    next: u64,
+    until: u64,
+}
+
+/// A held step button repeats after this long ...
+pub const HOLD_DELAY_MS: f64 = 400.0;
+/// ... this often.
+pub const HOLD_RATE_MS: f64 = 80.0;
 
 /// Inputs the queue holds without growing.
 const INPUT_QUEUE: usize = 1024;
@@ -988,6 +1003,7 @@ impl Default for Inputs {
             time_ref: None,
             drags: Vec::with_capacity(4),
             since_report: 0,
+            hold: None,
         }
     }
 }
@@ -1073,6 +1089,7 @@ impl BassSynthEngine {
     ) {
         let start = self.inputs.clock;
         let mut pos = 0;
+        self.hold_due(start + n as u64);
         while let Some((off, input)) = self.inputs.queue.pop_due(start, n) {
             if off > pos {
                 render(self, pos..off);
@@ -1254,6 +1271,67 @@ impl BassSynthEngine {
             return false;
         }
         self.param_queue(id, v, event_ms)
+    }
+
+    fn hold_samples(&self, ms: f64) -> u64 {
+        (ms * 0.001 * self.sample_rate as f64).round().max(1.0) as u64
+    }
+
+    fn hold_step(&mut self, id: u32, delta: f32, at: u64) -> bool {
+        let Some((m, cur)) = self.param_now(id) else {
+            return false;
+        };
+        let step = param_step_size(m);
+        let v = (m.min + ((cur + delta - m.min) / step).round() * step).clamp(m.min, m.max);
+        if v != cur {
+            self.queue_input(at, MidiAction::Param { id, value: v });
+        }
+        true
+    }
+
+    /// A step button of param `id` pressed at page time `event_ms`: `delta` now, then again after `HOLD_DELAY_MS`
+    /// every `HOLD_RATE_MS` until `param_hold_end`, each at its sample.
+    pub fn param_hold(&mut self, id: u32, delta: f32, event_ms: f64) -> bool {
+        if !delta.is_finite() || delta == 0.0 {
+            return false;
+        }
+        let at = self.input_frame(event_ms);
+        if !self.hold_step(id, delta, at) {
+            return false;
+        }
+        self.inputs.hold = Some(Hold {
+            id,
+            delta,
+            next: at + self.hold_samples(HOLD_DELAY_MS),
+            until: u64::MAX,
+        });
+        true
+    }
+
+    /// The held step button let go at page time `event_ms`: no repeat after that sample.
+    pub fn param_hold_end(&mut self, event_ms: f64) {
+        let at = self.input_frame(event_ms);
+        if let Some(h) = &mut self.inputs.hold {
+            h.until = at;
+        }
+    }
+
+    /// Queues the repeats of a held step button due before sample `end`.
+    fn hold_due(&mut self, end: u64) {
+        while let Some(h) = self.inputs.hold {
+            if h.next >= h.until {
+                self.inputs.hold = None;
+                return;
+            }
+            if h.next >= end {
+                return;
+            }
+            self.hold_step(h.id, h.delta, h.next);
+            let rate = self.hold_samples(HOLD_RATE_MS);
+            if let Some(h) = &mut self.inputs.hold {
+                h.next += rate;
+            }
+        }
     }
 
     /// Entry `index` of the menu or segmented button of param `id` at page time `event_ms`: the `index`th step
@@ -1545,6 +1623,62 @@ mod tests {
         assert!(!e.report_due(1599));
         assert!(e.report_due(1));
         assert!(e.report_due(4000), "a long block reports at once");
+    }
+
+    fn hold_run(e: &mut BassSynthEngine, ms: f64) {
+        let n = (ms * 48.0) as usize;
+        let mut t = vec![0.0; crate::TELEMETRY_LEN];
+        let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
+        let mut done = 0;
+        while done < n {
+            let k = (n - done).min(128);
+            e.render_inputs(k, &mut t, |e, range| {
+                e.process_block(&mut l[range.clone()], &mut r[range])
+            });
+            done += k;
+        }
+    }
+
+    #[test]
+    fn a_held_step_repeats_only_after_the_delay() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(1, 120.0);
+        assert!(e.param_hold(1, 0.5, 0.0));
+        hold_run(&mut e, 1.0);
+        assert_eq!(e.get_param(1), 120.5, "the press steps at once");
+        hold_run(&mut e, HOLD_DELAY_MS - 2.0);
+        assert_eq!(e.get_param(1), 120.5, "no repeat before the delay");
+        hold_run(&mut e, 2.0);
+        assert_eq!(e.get_param(1), 121.0, "the first repeat at the delay");
+    }
+
+    #[test]
+    fn held_steps_repeat_at_the_rate() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(1, 100.0);
+        e.param_hold(1, 5.0, 0.0);
+        hold_run(&mut e, HOLD_DELAY_MS + 1.0);
+        assert_eq!(e.get_param(1), 110.0);
+        for k in 1..=5 {
+            hold_run(&mut e, HOLD_RATE_MS);
+            assert_eq!(e.get_param(1), 110.0 + 5.0 * k as f32, "repeat {k}");
+        }
+    }
+
+    #[test]
+    fn letting_go_stops_the_repeats() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(1, 100.0);
+        e.param_hold(1, -0.5, 0.0);
+        hold_run(&mut e, HOLD_DELAY_MS + HOLD_RATE_MS + 1.0);
+        assert_eq!(e.get_param(1), 98.5);
+        e.param_hold_end(0.0);
+        hold_run(&mut e, 2000.0);
+        assert_eq!(e.get_param(1), 98.5);
+        e.param_hold(1, 0.5, 0.0);
+        e.param_hold_end(0.0);
+        hold_run(&mut e, 2000.0);
+        assert_eq!(e.get_param(1), 99.0, "a tap steps once");
     }
 
     #[test]

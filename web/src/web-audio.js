@@ -34,6 +34,7 @@ export const SC_F = rustIds('SC_F');
 export const READOUT = rustIds('READOUT');
 export const KNOB_TIME = rustIds('KNOB_TIME');
 export const KNOB_FLAG = rustIds('KNOB_FLAG');
+export const VIEW_WATCH = rustIds('VIEW_WATCH');
 export const KNOB_PRESS = rustIds('KNOB_PRESS');
 export const KNOB_MOVE = rustIds('KNOB_MOVE');
 export const KNOB_KEY = rustIds('KNOB_KEY');
@@ -487,6 +488,7 @@ export class WebAudioHost {
       history: new Set(),
       view: new Set(),
       tick: new Set(),
+      patch: new Set(),
     };
   }
 
@@ -730,6 +732,7 @@ export class WebAudioHost {
   // Telemetry plus the Rust engine's param report: its snapshot and the ids it says changed. The page keeps the
   // report only to draw it.
   _onTick(msg) {
+    if (msg.patch) this._patchIn(msg.patch);
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
     this._emit('tick');
@@ -3161,5 +3164,44 @@ export class WebAudioHost {
   // Flips whether channel `c` feeds filter `f`, as one undo step.
   toggleFilterSplit(c, f) {
     return this._edit('engine_pages_toggle_split', [c >>> 0, f >>> 0]);
+  }
+
+  // Patch API. The Rust engine projects what every control shows after each block (crates/dsp/src/view.rs) and
+  // sends only what changed: fn(list) runs once per frame with that frame's patches, each
+  // { id: <param id>, text?, track?, ptr?: [x1, y1, x2, y2], on?, pick?, ring?: [lo, hi, cur, active] | null }
+  // or { id: '<key>', v? | rev? | text? } for a watch or a signal (convReq, conv, ms0..ms2, rec). Returns an unsubscribe.
+  onPatches(fn) {
+    return this.on('patch', fn);
+  }
+
+  _patchIn(bytes) {
+    this._patches = JSON.parse(_aeText(bytes));
+    requestAnimationFrame(() => {
+      const list = this._patches;
+      this._patches = null;
+      if (list) this._emit('patch', list);
+      if (this._port) this._port.postMessage({ viewAck: true });
+    });
+  }
+
+  // Watch `what` (VIEW_WATCH.TELEMETRY: telemetry value `index`; VIEW_WATCH.OSC: oscillator `index`'s display) under
+  // `key` while `on`: patches with that id come only while watched.
+  watchView(key, what, index, on) {
+    const data = _aeBytes(key);
+    this._call([_aeCall('engine_view_watch', [data.length, what >>> 0, index >>> 0, on ? 1 : 0], { put: [{ to: 'text', data }] })]);
+  }
+
+  // The next patch list carries every control again (a pane was built after the first one).
+  resendView() {
+    this._call([_aeCall('engine_view_resend', [])]);
+  }
+
+  // A step button of param `id` held from page time `at`: the Rust engine steps it by `delta` and repeats while held.
+  holdParam(id, delta, at = performance.now()) {
+    this._input([_aeCall('engine_param_hold', [id >>> 0, Number(delta) || 0])], at);
+  }
+
+  holdParamEnd(at = performance.now()) {
+    this._input([_aeCall('engine_param_hold_end', [])], at);
   }
 }

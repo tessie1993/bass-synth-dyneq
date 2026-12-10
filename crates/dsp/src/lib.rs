@@ -74,6 +74,7 @@ pub mod telemetry;
 pub mod tool_table;
 pub mod tuning;
 pub mod ui_law;
+pub mod view;
 pub mod wavetable;
 pub mod wt_doc;
 #[rustfmt::skip]
