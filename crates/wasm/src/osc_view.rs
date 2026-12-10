@@ -147,6 +147,8 @@ mod tests {
                     .count()
             };
             assert!(count(h, Style::WtFrame) > 0 && count(h, Style::WtWave) == 0);
+            assert_eq!(engine_osc_wt_mode_next(h, 0), WtView::Spectrum as u32);
+            assert!(count(h, Style::WtFrame) > 0 && count(h, Style::WtWave) == 0);
             assert_eq!(engine_osc_wt_mode_next(h, 0), WtView::Wave as u32);
             assert!(count(h, Style::WtWave) > 0 && count(h, Style::WtFrame) == 0);
             engine_osc_pointer(h, 0, 0, Pointer::Down as u32, 100.0, 70.0, 320.0, 140.0);

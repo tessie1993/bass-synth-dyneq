@@ -1284,7 +1284,7 @@ export function mountSynthUi(container, host) {
     const viewToggle = document.createElement('button');
     viewToggle.type = 'button';
     viewToggle.className = 's2-mini-btn s2-view-btn';
-    viewToggle.title = 'Wavetable view: the played cycle or every frame (or tap the display)';
+    viewToggle.title = 'Wavetable view: the played cycle, every frame, or the harmonics of every frame (or tap the display)';
     viewToggle.setAttribute('aria-label', `${oscLabels[o]} wavetable view`);
 
     // Morph frames of an imported table: a property of the table, stored with it and built into it

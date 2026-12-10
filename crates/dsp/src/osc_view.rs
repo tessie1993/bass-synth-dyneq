@@ -9,7 +9,7 @@ use crate::param_meta::{from_norm, meta, to_norm};
 use crate::{BassSynthEngine, OSC_TELE_BASE, OSC_TELE_GRAINS, TELEMETRY_LEN};
 
 mod wt;
-pub use wt::{wt_draw_frames, WtView, WT_VIEWS};
+pub use wt::{frame_spectrum, spectrum_u, wt_draw_frames, WtView, SPEC_HARMONICS, WT_VIEWS};
 
 /// Floats per display item: shape, x0, y0, x1, y1, style, level.
 pub const ITEM_FLOATS: usize = 7;
@@ -255,7 +255,7 @@ impl OscDisplay {
         let mut o = Out { buf: out, n: 0 };
         match self.wt {
             WtView::Wave => wt::wave(e, osc, w, h, &mut o),
-            WtView::Frames => wt::frames(e, p.bank, p.wt_pos, w, h, &mut o),
+            view => wt::frames(e, p.bank, p.wt_pos, (w, h), view, &mut o),
         }
         o.n
     }
@@ -1020,7 +1020,7 @@ mod tests {
         assert_eq!(OscDisplay::for_osc(0).wt, WtView::Frames);
         assert_eq!(OscDisplay::for_osc(1).wt, WtView::Wave);
         assert_eq!(OscDisplay::for_osc(2).wt, WtView::Wave);
-        assert_eq!(WT_VIEWS.len(), WtView::Frames as usize + 1);
+        assert_eq!(WT_VIEWS.len(), WtView::Spectrum as usize + 1);
     }
 
     #[test]
@@ -1032,6 +1032,8 @@ mod tests {
         assert_eq!(d.wt, WtView::Frames);
         // A press that wanders less than the slop is still a tap and leaves WT POS alone
         assert_eq!(tap(&mut d, &e, (100.0, 50.0), (103.0, 46.0)), (Gesture::View, vec![]));
+        assert_eq!(d.wt, WtView::Spectrum);
+        tap(&mut d, &e, (100.0, 50.0), (100.0, 50.0));
         assert_eq!(d.wt, WtView::Wave);
         let (g, edits) = tap(&mut d, &e, (100.0, 80.0), (100.0, 28.0));
         assert_eq!(g, Gesture::None);
@@ -1126,7 +1128,7 @@ mod tests {
             .unwrap();
         let (iw, ih) = (W - 12.0, H - 12.0);
         let (dx, amp) = (0.26 * iw, 0.17 * ih);
-        let (x, y) = (6.0 + 0.4 * dx, 6.0 + ih - amp - 0.4 * (ih - 2.0 * amp));
+        let (x, y) = (6.0 + 0.4 * dx, 6.0 + ih - 0.4 * (ih - 2.0 * amp));
         assert!(
             (dot[1] - x).abs() < 1e-3 && (dot[2] - y).abs() < 1e-3,
             "{dot:?} vs {x}, {y}"
@@ -1151,6 +1153,78 @@ mod tests {
         assert_eq!(plain.len(), 32);
         assert!(plain.iter().all(|f| f.1));
         assert_eq!(wt_draw_frames(16, 16, 1.0).1.len(), 16);
+    }
+
+    /// A table of three frames, frame k a sine on harmonic k + 1, as bank 9 of OSC A.
+    fn harmonic_engine() -> BassSynthEngine {
+        use crate::wavetable::{SizedTable, NUM_WT_BANKS, SIZED_OK, WT_MORPH_NONE};
+        const CYCLE: usize = 2048;
+        let pcm: Vec<f32> = (0..3 * CYCLE)
+            .map(|i| {
+                let k = (i / CYCLE + 1) as f32;
+                (core::f32::consts::TAU * k * (i % CYCLE) as f32 / CYCLE as f32).sin()
+            })
+            .collect();
+        let mut e = engine(0.0);
+        let t = SizedTable::build(&pcm, 3, CYCLE, WT_MORPH_NONE).unwrap();
+        assert_eq!(e.wt_lib.set_user_sized(1, &t), SIZED_OK);
+        e.set_param(osc_id(0, 2), (NUM_WT_BANKS + 1) as f32);
+        e
+    }
+
+    #[test]
+    fn frame_spectrum_reads_each_frames_harmonics() {
+        let e = harmonic_engine();
+        let bank = e.osc_params[0].bank;
+        for f in 0..3 {
+            let mut a = vec![0.0; SPEC_HARMONICS];
+            frame_spectrum(&e, bank, f, &mut a);
+            let top = a.iter().copied().fold(0.0_f32, f32::max);
+            assert!(top > 0.5, "frame {f}: {top}");
+            assert_eq!(a.iter().position(|&v| v == top), Some(f), "frame {f}: {:?}", &a[..4]);
+            assert!(
+                a.iter().enumerate().all(|(h, &v)| h == f || v < 1e-2 * top),
+                "frame {f}: {a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_spectrum_view_stacks_each_frames_harmonic_levels_and_the_current_frames_stems() {
+        let mut e = harmonic_engine();
+        e.set_param(osc_id(0, 6), 0.5);
+        let d = OscDisplay {
+            wt: WtView::Spectrum,
+            ..OscDisplay::default()
+        };
+        let (w, h) = (320.0, 140.0);
+        let it = wt_items(&d, &e, w, h);
+        assert!(it.iter().all(|i| i[1] >= 0.0 && i[1] <= w && i[2] >= 0.0 && i[2] <= h));
+        assert_eq!(
+            of(&it, Style::WtFrame).len(),
+            2 * (SPEC_HARMONICS - 1),
+            "the two other frames"
+        );
+        let cur = of(&it, Style::WtCurrent);
+        let lines: Vec<_> = cur.iter().filter(|i| i[0] == Shape::Line as u8 as f32).collect();
+        let stems: Vec<_> = lines.iter().filter(|i| i[1] == i[3]).collect();
+        // Frame 1 (WT POS 0.5) is harmonic 2 alone: one stem, at harmonic 2 on the log axis, full height
+        assert_eq!(stems.len(), 1, "{stems:?}");
+        let (iw, ih) = (w - 12.0, h - 12.0);
+        let (dx, amp) = (0.26 * iw, 0.17 * ih);
+        let t = 0.5;
+        let x = 6.0 + t * dx + spectrum_u(2) * (iw - dx);
+        assert!((stems[0][1] - x).abs() < 1e-3, "{} vs {x}", stems[0][1]);
+        let floor = 6.0 + ih - amp + amp - t * (ih - 2.0 * amp);
+        assert!((stems[0][2] - floor).abs() < 1e-3 && (stems[0][4] - (floor - 2.0 * amp)).abs() < 0.05);
+        // The other frames peak at their own harmonic: frame 0 (front) at harmonic 1, frame 2 at harmonic 3
+        let frames = of(&it, Style::WtFrame);
+        let peak_x =
+            |segs: &[[f32; ITEM_FLOATS]]| segs.iter().min_by(|a, b| a[2].total_cmp(&b[2])).map(|s| s[1]).unwrap();
+        let (back, front) = frames.split_at(SPEC_HARMONICS - 1);
+        assert!((peak_x(front) - 6.0).abs() < 1e-3);
+        assert!((peak_x(back) - (6.0 + dx + spectrum_u(3) * (iw - dx))).abs() < 1e-3);
+        assert!(spectrum_u(1) == 0.0 && (spectrum_u(SPEC_HARMONICS) - 1.0).abs() < 1e-6);
     }
 
     fn env_engine() -> BassSynthEngine {
