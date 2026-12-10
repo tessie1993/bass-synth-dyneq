@@ -2,7 +2,7 @@
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText, wheelSourceId } from './web-audio.js';
+import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText, wheelSourceId, NAV, KB_BAR_LABELS } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { SEQ_ID } from './seq-data.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive, onLayoutReset } from './ui-shell.js';
@@ -370,10 +370,20 @@ export function mountKeyboardBar(container, host, modHooks) {
   const dockHandle = mkBtn('kb-dock-handle', '', '');
   dockHandle.innerHTML =
     '<svg viewBox="0 0 24 14" width="22" height="13" aria-hidden="true" focusable="false"><rect x="1" y="1" width="22" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 1v12M12 1v12M18 1v12" stroke="currentColor" stroke-width="1.2"/></svg><span class="kb-dock-caret" aria-hidden="true"></span>';
-  const tbOctDec = mkBtn('kb-tb-btn kb-tb-oct', '−', 'Octave down');
-  const tbOct = document.createElement('span');
-  tbOct.className = 'kb-tb-badge';
-  const tbOctInc = mkBtn('kb-tb-btn kb-tb-oct', '+', 'Octave up');
+  // One octave control: the octave shown, a tap opens its steps
+  const tbOctDec = mkBtn('s2-step-btn kb-oct-step', '−', 'Octave down');
+  const tbOct = mkBtn('kb-tb-btn kb-tb-octave', '', 'Octave');
+  tbOct.setAttribute('aria-haspopup', 'dialog');
+  const tbOctVal = document.createElement('span');
+  tbOctVal.className = 'kb-oct-val';
+  const tbOctInc = mkBtn('s2-step-btn kb-oct-step', '+', 'Octave up');
+  const octSheet = document.createElement('div');
+  octSheet.className = 'kb-oct-sheet';
+  octSheet.append(tbOctDec, tbOctVal, tbOctInc);
+  tbOct.addEventListener('click', () => openSheet({ title: KB_BAR_LABELS[1], content: octSheet }));
+  // The MOD source tab of mod-assign.js docks here on a phone, instead of floating over the page
+  const tbMod = document.createElement('span');
+  tbMod.className = 'kb-tb-mod';
   const tbPlay = mkBtn('kb-tb-btn kb-tb-play', '▶', 'Play clip');
   const tbArp = mkBtn('kb-tb-btn kb-tb-arp', 'ARP', 'Arpeggiator on');
   const tbBpmGrp = document.createElement('div');
@@ -381,7 +391,18 @@ export function mountKeyboardBar(container, host, modHooks) {
   const tbBpm = mkBtn('kb-tb-btn kb-tb-bpm', '', 'Tempo');
   tbBpmGrp.append(tbBpm);
   const tbGear = mkBtn('kb-tb-btn kb-tb-gear', '⚙', 'Keyboard settings');
-  dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbPlay, tbArp, tbBpmGrp, tbGear);
+  dockBar.append(dockHandle, tbOct, tbPlay, tbArp, tbBpmGrp, tbMod, tbGear);
+  const trayTab = modHooks && modHooks.trayTab;
+  if (trayTab && window.matchMedia) {
+    const home = trayTab.parentNode;
+    const phoneMq = window.matchMedia('(max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape)');
+    const dockTab = () => {
+      if (phoneMq.matches) tbMod.appendChild(trayTab);
+      else if (home) home.insertBefore(trayTab, home.firstChild);
+    };
+    phoneMq.addEventListener('change', dockTab);
+    dockTab();
+  }
   root.insertBefore(dockBar, playArea);
 
   const bendGrp = document.createElement('div');
@@ -619,7 +640,7 @@ export function mountKeyboardBar(container, host, modHooks) {
   }
 
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
-  const kbPrefs = { keys: window.innerWidth < 600 ? 13 : 25, tall: false, vel: true, names: false };
+  const kbPrefs = { keys: window.innerWidth < 600 ? 13 : 25, tall: false, vel: true, names: false, wheels: NAV.WHEELS_SHOWN === 1 };
   try {
     Object.assign(kbPrefs, JSON.parse(localStorage.getItem(KB_PREFS_KEY) || '{}'));
   } catch (_) {}
@@ -756,6 +777,7 @@ export function mountKeyboardBar(container, host, modHooks) {
   pianoGrp.appendChild(tallBtn);
   pianoGrp.appendChild(prefToggle('VEL', 'vel', 'kb-vel-btn'));
   pianoGrp.appendChild(prefToggle('NAMES', 'names', 'kb-names-btn'));
+  pianoGrp.appendChild(prefToggle(KB_BAR_LABELS[0], 'wheels', 'kb-wheels-btn'));
   topStrip.appendChild(pianoGrp);
 
   function buildKeyboardKeys() {
@@ -764,6 +786,8 @@ export function mountKeyboardBar(container, host, modHooks) {
     const octave = `C${sq('kb_octave', 0)}`;
     octBadge.textContent = octave;
     tbOct.textContent = octave;
+    tbOctVal.textContent = octave;
+    root.toggleAttribute('data-wheels', !!kbPrefs.wheels);
     const rows = host.seqNumsOut(5 * sq('kb_layout', kbPrefs.keys, gp(SEQ_ID.KB_KEY), gp(SEQ_ID.KB_SCALE)));
     sizeBtn.textContent = `${sq('seq_result', 0)} OCT`;
     const names = sqText('kb_names', kbPrefs.keys).split('\n');

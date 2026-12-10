@@ -2,6 +2,7 @@
 
 use crate::factory_arps::{RATE_NAMES, SHAPE_NAMES};
 use crate::param_meta::MIX_CHANNEL_NAMES;
+use crate::phone_nav as nav;
 use crate::sample_play as sp;
 
 const SX: u32 = sp::PARAM_BASE;
@@ -295,6 +296,22 @@ pub const LISTS: &[LabelList] = &[
     list("HARM_FRAME", 0, &crate::osc_view::HARM_FRAME_KINDS),
     list("WTE_OP", 0, crate::osc_view::WTE_OPS),
     list("WTE_FRAME", 0, &crate::osc_view::WTE_FRAME_KINDS),
+    list("NAV_PAGE", 0, &nav::PAGES),
+    list("NAV_PAGE_LABEL", 0, &nav::PAGE_LABELS),
+    list("NAV_PAGE_SCREEN", 0, &nav::PAGE_SCREENS),
+    list("NAV_SCREEN", 0, &nav::SCREENS),
+    list("NAV_GROUP", 0, &nav::GROUPS),
+    list("NAV_GROUP_LABEL", 0, &nav::GROUP_LABELS),
+    list("SOUND_STRIP", 0, &nav::SOUND_STRIP),
+    list("SOUND_STRIP_LABEL", 0, &nav::SOUND_STRIP_LABELS),
+    list("SOUND_STRIP_NAME", 0, &nav::SOUND_STRIP_NAMES),
+    list("SOUND_STRIP_SCREEN", 0, &nav::SOUND_STRIP_SCREENS),
+    list("VIEW_MODE", 0, &nav::VIEW_MODES),
+    list("VIEW_MODE_LABEL", 0, &nav::VIEW_MODE_LABELS),
+    list("VIEW_MODE_SHORT", 0, &nav::VIEW_MODE_SHORT),
+    list("OSC_MENU", 0, &nav::OSC_MENU),
+    list("PITCH_ROW", 0, &nav::PITCH_ROW),
+    list("KB_BAR", 0, &nav::KB_BAR_LABELS),
 ];
 
 #[cfg(test)]

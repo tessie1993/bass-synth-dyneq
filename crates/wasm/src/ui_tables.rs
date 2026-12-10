@@ -285,6 +285,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     .into_iter()
     .map(|(n, r)| ("READOUT", n, r as u32));
     lfo.chain(rack)
+        .chain(crate::phone_nav::nav_ids())
         .chain(slot)
         .chain(eq)
         .chain(midi)

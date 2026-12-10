@@ -24,6 +24,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod phone_nav;
 mod preset_browser;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};

@@ -46,6 +46,7 @@ pub mod osc_source;
 pub mod osc_view;
 pub mod param_meta;
 pub mod patch;
+pub mod phone_nav;
 pub mod transfer;
 #[rustfmt::skip]
 pub mod presets;
