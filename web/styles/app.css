@@ -3771,6 +3771,8 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 .ai-drop[hidden] { display: none; }
 .ai-drop.is-placed { border-color: var(--osc-lime); }
 .rpi-stat.is-error { color: var(--ng-alert-hi); }
+.rpi-missing { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px solid var(--border-bevel); }
+.rpi-filter { min-height: 36px; padding: 0 10px; border: 1px solid var(--border-bevel); border-radius: 5px; background: var(--ng-surface-2); color: var(--text-primary); font-size: 14px; }
 .ai-menu { display: flex; flex-direction: column; gap: 4px; }
 .ai-menu-item { min-height: 44px; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
 .ai-menu-item.is-active { border-color: var(--s2-cyan); color: var(--s2-cyan-bright); }

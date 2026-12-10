@@ -5,13 +5,15 @@
 
 import { openSheet } from './ui-shell.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
-import { storeEmbeddedTable, removePresetTables } from './asset-import.js';
+import { storeEmbeddedTable, removePresetTables, userLibrary, runAssetImport, pickFiles, ASSET_TARGET, ASSET_ACCEPT } from './asset-import.js';
 import { askPersistence, deviceStoreKind } from './device-store.js';
 
 // Tables of older imports, by preset name, in browser storage until device-store.js moves them
 export const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
 const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
 const RPI_SAMPLE_DIR = 'ref-samples/';
+// Tables the user uploaded for tables a preset named, by table name (crates/formats preset/missing.rs)
+const RPI_ANSWERS = 'ref-tables/answers';
 
 function _rpiStore(key, value) {
   try {
@@ -73,6 +75,152 @@ function _rpiSaveShape(info) {
 
 const _rpiMsg = (err) => String((err && err.message) || err).slice(0, 160);
 
+function _rpiButton(text, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 's2-toggle s2-menu-item ai-menu-item';
+  b.textContent = text;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function _rpiLine(text, cls = 'rpi-stat') {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = text;
+  return d;
+}
+
+async function _rpiPlan(host, info) {
+  const answers = await storeReadJson(RPI_ANSWERS, '');
+  return host.missingTablesPlan(info.missing, await userLibrary('wavetable'), typeof answers === 'string' ? answers : '');
+}
+
+// Resolves with the row the user wants to upload a table for, or null for "Keep substitute".
+function _rpiAsk(prompt, note) {
+  return new Promise((resolve) => {
+    let picked = null;
+    const box = document.createElement('div');
+    box.className = 'rpi-report';
+    box.appendChild(_rpiLine(prompt.text));
+    if (note) box.appendChild(_rpiLine(note, 'rpi-stat is-error'));
+    for (const row of prompt.rows) {
+      const line = document.createElement('div');
+      line.className = 'rpi-missing';
+      line.appendChild(_rpiLine(row.label, 'rpi-name'));
+      line.appendChild(
+        _rpiButton(row.choose, () => {
+          picked = row;
+          sheet.close();
+        })
+      );
+      box.appendChild(line);
+    }
+    box.appendChild(_rpiButton(prompt.keep, () => sheet.close()));
+    const sheet = openSheet({ title: prompt.title, content: box, onClose: () => resolve(picked) });
+  });
+}
+
+// Every file under a picked directory handle as { path, file }.
+async function _rpiWalk(dir, prefix, out) {
+  for await (const entry of dir.values()) {
+    const path = `${prefix}${entry.name}`;
+    if (entry.kind === 'file') out.push({ path, file: await entry.getFile() });
+    else await _rpiWalk(entry, `${path}/`, out);
+  }
+  return out;
+}
+
+// The files of a folder the user picks: the directory picker where there is one, else a folder input,
+// else several files.
+async function _rpiPickFolder() {
+  if (typeof globalThis.showDirectoryPicker === 'function') {
+    try {
+      const dir = await globalThis.showDirectoryPicker({ mode: 'read' });
+      return await _rpiWalk(dir, '', []);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return null;
+    }
+  }
+  const folder = 'webkitdirectory' in document.createElement('input');
+  const files = await pickFiles({ accept: folder ? '' : ASSET_ACCEPT.audio, multiple: true, folder });
+  return files.map((file) => ({ path: file.webkitRelativePath || file.name, file }));
+}
+
+// The search screen for one missing table: resolves with the File the user taps, or null.
+function _rpiSearch(host, row) {
+  return new Promise((resolve) => {
+    let files = [];
+    let chosen = null;
+    const box = document.createElement('div');
+    box.className = 'rpi-report';
+    const head = _rpiLine('');
+    const filter = document.createElement('input');
+    filter.type = 'search';
+    filter.className = 'rpi-filter';
+    filter.autocomplete = 'off';
+    filter.spellcheck = false;
+    const list = document.createElement('div');
+    list.className = 'rpi-report';
+    const draw = () => {
+      const view = host.missingTablesSearch(row.name, files.map((f) => f.path), filter.value);
+      head.textContent = view.head;
+      filter.placeholder = view.filter;
+      filter.setAttribute('aria-label', view.filter);
+      pick.textContent = view.pick;
+      list.replaceChildren();
+      for (const r of view.rows) {
+        const b = _rpiButton(r.name, () => {
+          chosen = files[r.index].file;
+          sheet.close();
+        });
+        b.appendChild(_rpiLine([r.folder, r.match].filter(Boolean).join(' · '), 'ai-menu-hint'));
+        list.appendChild(b);
+      }
+      for (const t of [view.more, view.empty]) if (t) list.appendChild(_rpiLine(t));
+      return view;
+    };
+    const pick = _rpiButton('', async () => {
+      const got = await _rpiPickFolder();
+      if (got) files = got;
+      draw();
+    });
+    filter.addEventListener('input', draw);
+    box.append(head, pick, filter, list);
+    const sheet = openSheet({ title: draw().title, content: box, onClose: () => resolve(chosen) });
+  });
+}
+
+// The picked file into the wavetable library, remembered as the answer for the row's table; an error
+// message when it is not a table.
+async function _rpiUpload(host, row, file) {
+  const out = await runAssetImport(host, [file], { target: ASSET_TARGET.WAVETABLE });
+  const table = out.results.find((r) => r.stored && r.stored.kind === 'wavetable');
+  if (!table) {
+    const err = out.results.find((r) => r.error);
+    return `${file.name}: ${err ? err.error : 'not a wavetable'}`;
+  }
+  const answers = await storeReadJson(RPI_ANSWERS, '');
+  await storeWriteJson(RPI_ANSWERS, host.missingTablesRemember(typeof answers === 'string' ? answers : '', row.key, table.stored.id));
+  return '';
+}
+
+// Tables the preset names and this synth does not have: remembered answers load without asking; for
+// the rest the user uploads a table or keeps the substitute. Resolves with [{ osc, id }].
+async function _rpiMissingRefs(host, info) {
+  if (!info.missing || !info.missing.length) return [];
+  let plan = await _rpiPlan(host, info);
+  let note = '';
+  while (plan.prompt) {
+    const row = await _rpiAsk(plan.prompt, note);
+    if (!row) break;
+    const file = await _rpiSearch(host, row);
+    note = file ? await _rpiUpload(host, row, file) : '';
+    plan = await _rpiPlan(host, info);
+  }
+  return plan.load;
+}
+
 // Stores the embedded tables, loads the imported sound pointing at them, stores it as a user preset and
 // returns what could not be stored.
 async function _rpiSavePreset(host, { info, patch, bufs }) {
@@ -91,6 +239,7 @@ async function _rpiSavePreset(host, { info, patch, bufs }) {
       failed.push(`the embedded table of OSC ${osc} plays now but could not be stored on this device (${_rpiMsg(err)})`);
     }
   }
+  for (const r of await _rpiMissingRefs(host, info)) refs.push(r);
   if (refs.length && (await deviceStoreKind()) === 'memory') {
     failed.push('device storage is unavailable in this browser: the embedded tables play now but are gone after a reload');
   }

@@ -38,6 +38,8 @@ pub struct Mapped {
     /// (oscillator, the table's frames at their own count, up to 256)
     pub wavetables: Vec<(usize, Frames)>,
     pub samples: Vec<Sample>,
+    /// (oscillator, path) of each table the preset names that no built-in table is.
+    pub missing_tables: Vec<(usize, String)>,
     pub report: Report,
 }
 
@@ -1982,7 +1984,11 @@ fn map_wavetable(ctx: &mut Mapped, spath: &str, sub: &Map, spp: &Map, o: usize, 
         let base = basename(&name);
         let shown = strip_suffix_ci(base, &[".wav"]);
         ctx.set(osc_id(o, 2), factory_bank(base));
-        let note = if shown.eq_ignore_ascii_case(OUR_BASIC_SHAPES) {
+        let same = shown.eq_ignore_ascii_case(OUR_BASIC_SHAPES);
+        if !same {
+            ctx.missing_tables.push((o, name.clone()));
+        }
+        let note = if same {
             format!(
                 "table \"{}\" played by our table of the same name (sine, triangle, saw, square, pulse); \
                  the original's frame order is not published, so positions may land on other shapes",
