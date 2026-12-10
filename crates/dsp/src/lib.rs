@@ -24,6 +24,7 @@ pub mod factory_fx;
 pub mod filter;
 pub mod fx;
 pub mod fx_rack;
+pub mod fx_view;
 #[rustfmt::skip]
 pub mod factory_lfo;
 pub mod asset_ref;

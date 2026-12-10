@@ -3102,4 +3102,36 @@ export class WebAudioHost {
   fxBusOp(op, a = 0, b = 0) {
     return this._edit('engine_fx_bus_op', [op >>> 0, a >>> 0, b >>> 0]);
   }
+
+  // Floats into input slot `slot` of the FX view laws (crates/wasm/src/fx_view.rs).
+  _fxViewIn(slot, data) {
+    const n = data ? data.length : 0;
+    const p = this._ex.fx_view_in(slot >>> 0, n);
+    if (n) _aeMem(this._ex, Float32Array, p, n).set(data);
+  }
+
+  _fxViewOut(n) {
+    return _aeMem(this._ex, Float32Array, this._ex.fx_view_out_ptr(), n).slice();
+  }
+
+  // FX rack display `disp` (FX_DISP) on a w x h px canvas: FX_DRAW records from the Rust fx_view laws.
+  fxView(disp, w, h, tel) {
+    const ex = this._ex;
+    const vals = this.ruleIds('fx_view_params', disp).map((id) => this.getParam(id));
+    this._fxViewIn(0, vals);
+    for (let part = 0; part < 2; part++) {
+      const n = ex.fx_view_curve(disp, part, w, 1);
+      this._fxViewIn(1 + part, n ? this.fxCurve(ex.fx_view_curve(disp, part, w, 0), n) : null);
+    }
+    const k = ex.fx_view_meter(disp);
+    return this._fxViewOut(ex.fx_view_draw(disp, w, h, tel && k >= 0 ? tel[k] : NaN));
+  }
+
+  // Sidechain preview of rack module `m` in `mode` on a w x h px canvas from telemetry `tel`: FX_DRAW records.
+  fxScView(m, mode, w, h, tel) {
+    const ex = this._ex;
+    const curve = ex.fx_sc_uses_curve(mode >>> 0);
+    this._fxViewIn(1, curve ? this.getScCurve(m) : tel.subarray(ex.fx_sc_tele(m, 3), ex.fx_sc_tele(m, 4)));
+    return this._fxViewOut(ex.fx_sc_view(curve, w, h, tel[ex.fx_sc_tele(m, 2)], tel[ex.fx_sc_tele(m, 1)]));
+  }
 }
