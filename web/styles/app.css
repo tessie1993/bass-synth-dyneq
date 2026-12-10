@@ -1596,7 +1596,7 @@ input {
 }
 .s2-harm-box { width: min(640px, 100%); }
 .s2-harm-frame { flex: 1 1 auto; text-align: center; }
-.s2-wte-canvas { height: clamp(300px, 62vh, 560px); touch-action: none; }
+.s2-wte-canvas { flex: none; height: clamp(300px, 62vh, 560px); touch-action: none; }
 .s2-wte-row { flex-wrap: wrap; gap: 4px; }
 .s2-wte-count { width: 52px; }
 .s2-wte-grid .s2-wte-step { min-width: 44px; min-height: 40px; font-size: 14px; }
