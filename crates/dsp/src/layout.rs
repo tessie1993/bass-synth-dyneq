@@ -70,10 +70,10 @@ pub struct Spec {
 const KEYS_DESKTOP: Spec = Spec {
     handle: true,
     grow_up: true,
-    min: 56.0,
+    min: 72.0,
     max_px: 240.0,
     max_vh: 0.3,
-    snaps: &[Px::Abs(56.0), Px::Abs(92.0), Px::Abs(150.0), Px::Abs(200.0)],
+    snaps: &[Px::Abs(72.0), Px::Abs(92.0), Px::Abs(150.0), Px::Abs(200.0)],
     compact_below: 0.0,
     big: None,
 };
@@ -467,8 +467,12 @@ mod tests {
         assert_eq!(l.settle(60.0), 48.0);
         assert_eq!(l.settle(f64::NAN), 48.0);
         let d = lim("keys", CLASS_DESKTOP);
-        assert_eq!(d.settle(60.0), 56.0);
-        assert_eq!(d.settle(70.0), 70.0);
+        assert_eq!(
+            d.settle(60.0),
+            72.0,
+            "room for the voicing and key option groups beside the keys"
+        );
+        assert_eq!(d.settle(110.0), 110.0);
     }
 
     #[test]
@@ -511,7 +515,7 @@ mod tests {
         assert_eq!(lim("keys", CLASS_PHONE).toggle_big(84.0), 0.0);
         assert_eq!(lim("keys", CLASS_PHONE).flags(48.0), FLAG_COMPACT);
         assert_eq!(lim("keys", CLASS_PHONE).flags(84.0), 0);
-        assert_eq!(lim("keys", CLASS_DESKTOP).flags(56.0), 0);
+        assert_eq!(lim("keys", CLASS_DESKTOP).flags(72.0), 0);
     }
 
     #[test]
