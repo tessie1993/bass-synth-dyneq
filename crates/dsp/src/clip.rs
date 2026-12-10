@@ -280,7 +280,8 @@ impl ClipOut {
     }
 }
 
-/// Loop geometry shared by the clip player and the arp pattern, in 1/32 ticks.
+/// Loop geometry shared by the clip player and the arp pattern, in 1/32 ticks. `lo` is the clip start: the
+/// random modes cut `lo..len_t` into `count` slices.
 #[derive(Clone, Copy, Debug)]
 pub struct PlayGrid {
     pub len_t: i32,
@@ -293,18 +294,18 @@ pub struct PlayGrid {
 impl PlayGrid {
     pub fn new(len_t: i32, lo: i32, hi: i32, time: u8) -> Self {
         let len_t = len_t.max(1);
-        let slice = CLIP_SLICE_TICKS[(time as usize).min(CLIP_SLICE_TICKS.len() - 1)].min(len_t);
         let (lo, hi) = if lo >= 0 && lo < hi && hi <= len_t {
             (lo, hi)
         } else {
             (0, len_t)
         };
+        let slice = CLIP_SLICE_TICKS[(time as usize).min(CLIP_SLICE_TICKS.len() - 1)].min(len_t - lo);
         Self {
             len_t,
             lo,
             hi,
             slice,
-            count: (len_t + slice - 1) / slice,
+            count: (len_t - lo + slice - 1) / slice,
         }
     }
 }
@@ -337,9 +338,9 @@ impl Playhead {
     pub fn restart(&mut self, mode: u8, g: &PlayGrid, start: i32, rng: &mut Rng) {
         self.dir = if mode == MODE_REVERSE { -1 } else { 1 };
         self.tick = match mode {
-            MODE_REVERSE => (g.hi - 1 - start).max(0),
+            MODE_REVERSE => (g.hi - 1 - start).max(g.lo),
             MODE_NORMAL | MODE_PENDULUM | MODE_ONE_SHOT => start,
-            _ => 0,
+            _ => g.lo,
         };
         self.played_ticks = 0;
         self.slices_left = Self::pick_slices(g, rng);
@@ -347,16 +348,16 @@ impl Playhead {
 
     /// Move one tick on. Returns false when a one-shot pass has ended.
     pub fn advance(&mut self, mode: u8, g: &PlayGrid, rng: &mut Rng) -> bool {
-        let (slice, count, len_t) = (g.slice, g.count, g.len_t);
+        let (slice, count, len_t, start) = (g.slice, g.count, g.len_t, g.lo);
         let jump = |rng: &mut Rng, avoid: i32| -> i32 {
             if count <= 1 {
-                return 0;
+                return start;
             }
             if avoid >= 0 {
                 let k = ((rng.next_f32() * (count - 1) as f32) as i32).min(count - 2);
-                (if k >= avoid { k + 1 } else { k }) * slice
+                start + (if k >= avoid { k + 1 } else { k }) * slice
             } else {
-                ((rng.next_f32() * count as f32) as i32).min(count - 1) * slice
+                start + ((rng.next_f32() * count as f32) as i32).min(count - 1) * slice
             }
         };
         self.played_ticks += 1;
@@ -377,9 +378,9 @@ impl Playhead {
                 }
             }
             MODE_RANDOM | MODE_RAND_NODUP => {
-                let cur = self.tick / slice;
+                let cur = (self.tick - start).div_euclid(slice);
                 self.tick += 1;
-                if self.tick >= len_t || self.tick % slice == 0 {
+                if self.tick >= len_t || (self.tick - start).rem_euclid(slice) == 0 {
                     self.tick = jump(rng, if mode == MODE_RAND_NODUP { cur } else { -1 });
                 }
             }
@@ -392,7 +393,7 @@ impl Playhead {
             MODE_RAND_END => {
                 self.tick += 1;
                 if self.tick >= len_t || self.played_ticks >= self.slices_left * slice {
-                    self.tick = 0;
+                    self.tick = start;
                     self.played_ticks = 0;
                     self.slices_left = Self::pick_slices(g, rng);
                 }
@@ -916,7 +917,8 @@ impl Clip {
                 self.release_head(h, out);
                 let mut start = (p.offset as i32 * 2).min(len_t - 1);
                 if self.heads[h].start != 0 {
-                    start = (start + self.heads[h].start).rem_euclid(len_t);
+                    // KB SPAN Offset steps wrap inside the clip's start..end
+                    start = grid.lo + (start - grid.lo + self.heads[h].start).rem_euclid(len_t - grid.lo);
                 }
                 self.heads[h].ph.restart(p.mode, &grid, start, rng);
                 self.heads[h].frac = 0.0;
@@ -1180,6 +1182,79 @@ mod tests {
         assert_eq!(seq(MODE_NORMAL, 0, 1, 3, 10), [40, 41, 42, 41, 42]);
         assert_eq!(seq(MODE_REVERSE, 0, 1, 3, 8), [42, 41, 42, 41]);
         assert_eq!(seq(MODE_NORMAL, 0, 3, 1, 8), [40, 41, 42, 43]);
+    }
+
+    // One note per tick over a 4/16 clip, pitch 40 + tick; the start flag (loop start) at 2/16 = tick 4.
+    fn start_flag_run(mode: u8, kb_key: Option<u8>) -> Vec<u8> {
+        let notes: Vec<(u8, u8, u8)> = (0..8).map(|t| (t, 1, 40 + t)).collect();
+        let mut c = clip(&notes);
+        let mut p = params(4);
+        p.mode = mode;
+        p.time = 0;
+        p.loop_start = 2;
+        p.offset = 2;
+        match kb_key {
+            Some(k) => {
+                p.kb_span = SPAN_OFFSET;
+                p.offset_quant = 0;
+                c.key_down(k, 1.0, &p, false);
+            }
+            None => c.set_transport(true, &p, false),
+        }
+        run(&mut c, &p, TICK * 64).0.iter().map(|e| e.1).collect()
+    }
+
+    #[test]
+    fn the_start_flag_bounds_every_moving_mode() {
+        for mode in [
+            MODE_NORMAL,
+            MODE_REVERSE,
+            MODE_PENDULUM,
+            MODE_RANDOM,
+            MODE_RAND_NODUP,
+            MODE_RAND_START,
+            MODE_RAND_END,
+            MODE_ONE_SHOT,
+        ] {
+            let ons = start_flag_run(mode, None);
+            assert!(!ons.is_empty(), "mode {mode}");
+            assert!(
+                ons.iter().all(|&p| p >= 44),
+                "mode {mode} played before the start: {ons:?}"
+            );
+        }
+        let ons = start_flag_run(MODE_RANDOM, None);
+        assert!(
+            (44..48).all(|p| ons.contains(&p)),
+            "every slice of start..end plays: {ons:?}"
+        );
+        assert_eq!(
+            &start_flag_run(MODE_RAND_END, None)[..1],
+            [44],
+            "Rand.End begins at the start"
+        );
+    }
+
+    #[test]
+    fn kb_span_offset_steps_wrap_inside_start_and_end() {
+        assert_eq!(
+            &start_flag_run(MODE_NORMAL, Some(CLIP_ROOT_KEY as u8 + 5))[..5],
+            [45, 46, 47, 44, 45]
+        );
+        assert_eq!(
+            &start_flag_run(MODE_NORMAL, Some(CLIP_ROOT_KEY as u8 + 2))[..2],
+            [46, 47]
+        );
+    }
+
+    #[test]
+    fn a_clip_starting_at_zero_plays_the_random_modes_as_before() {
+        let g = PlayGrid::new(16, 0, 16, 0);
+        assert_eq!((g.lo, g.slice, g.count), (0, 2, 8));
+        let g = PlayGrid::new(16, 4, 16, 0);
+        assert_eq!((g.lo, g.slice, g.count), (4, 2, 6));
+        let g = PlayGrid::new(16, 12, 16, 6);
+        assert_eq!((g.slice, g.count), (4, 1), "a slice is never longer than start..end");
     }
 
     #[test]

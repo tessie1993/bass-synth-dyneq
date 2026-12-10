@@ -3,6 +3,7 @@
 
 use crate::clips::SeqHost;
 use bass_synth_dsp::clip::CLIP_NOTES;
+use bass_synth_dsp::labels::SEQ_OFFSET_QUANT;
 use bass_synth_dsp::param_ids::seq;
 use bass_synth_dsp::roll::{self, Fx, Roll, RollNote, SNAPS};
 use bass_synth_dsp::seqbank::SLOTS;
@@ -45,16 +46,27 @@ pub unsafe extern "C" fn roll_offset(h: *mut SeqHost, off16: f64) {
     (*h).roll.roll.set_offset(off16);
 }
 
+/// The clip's loop start (the start flag) and loop end parameters in sixteenths; call with `roll_size`.
+#[no_mangle]
+pub unsafe extern "C" fn roll_loop(h: *mut SeqHost, start16: f64, end16: f64) {
+    (*h).roll.roll.set_loop(start16, end16);
+}
+
 /// After `FX_MARKS`: the clip parameters the ruler marks set, as [param id, value] pairs in nums; returns their length.
 #[no_mangle]
 pub unsafe extern "C" fn roll_marks_out(h: *mut SeqHost) -> u32 {
     let h = &mut *h;
     let [len16, off16] = h.roll.roll.marks();
+    let [start16, end16] = h.roll.roll.loop_marks();
     let v = [
         seq::CLIP_LENGTH as f64,
         len16 as f64,
         seq::CLIP_OFFSET as f64,
         off16 as f64,
+        seq::CLIP_LOOP_START as f64,
+        start16 as f64,
+        seq::CLIP_LOOP_END as f64,
+        end16 as f64,
     ];
     h.put_nums(v)
 }
@@ -173,10 +185,54 @@ pub unsafe extern "C" fn roll_up(h: *mut SeqHost, id: i32, x: f64, y: f64, up: u
     effects(h, fx)
 }
 
-/// Long-press time reached for pointer `id`: 1 when its note now has the menu.
+/// Long-press time reached for pointer `id`: 1 when its note now has the menu, 2 when the start offset marker's
+/// menu opens (`roll_mark_menu`).
 #[no_mangle]
 pub unsafe extern "C" fn roll_hold(h: *mut SeqHost, id: i32) -> u32 {
-    (*h).roll.roll.hold(id) as u32
+    let r = &mut (*h).roll.roll;
+    if r.hold(id) {
+        1
+    } else if r.hold_mark(id) {
+        2
+    } else {
+        0
+    }
+}
+
+/// Right click at (`x`, `y`): 1 when it is on the start offset marker, whose menu then opens.
+#[no_mangle]
+pub unsafe extern "C" fn roll_mark_at(h: *mut SeqHost, x: f64, y: f64) -> u32 {
+    (*h).roll.roll.mark_at(x, y) as u32
+}
+
+/// The start offset marker's menu as text lines: its title; Wrap Clip to Begin Here, tab, 1 when it would
+/// change anything; Quantize, then its steps (the Clip Offset Quant choices), tab separated.
+#[no_mangle]
+pub unsafe extern "C" fn roll_mark_menu(h: *mut SeqHost) -> u32 {
+    let h = &mut *h;
+    let wrap = h.roll.roll.wrap_span().is_some() as u8;
+    let text = format!(
+        "Start offset\nWrap Clip to Begin Here\t{wrap}\nQuantize\t{}",
+        SEQ_OFFSET_QUANT.join("\t")
+    );
+    h.put_text(&text)
+}
+
+/// Wrap Clip to Begin Here: the active clip's notes and lane points rotate so playback begins at the start flag
+/// and the offset moves there, as one note-history step. Returns 1 when done; apply the clip slot afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn roll_wrap(h: *mut SeqHost) -> u32 {
+    let h = &mut *h;
+    let Some([start, off, end]) = h.roll.roll.wrap_span() else {
+        return 0;
+    };
+    if !h.banks.wrap_clip(start, off, end) {
+        return 0;
+    }
+    load(h);
+    h.roll.roll.wrapped();
+    h.banks.commit();
+    1
 }
 
 /// The menu note into nums as [pitch, velocity 1..127, ticks, muted, top y, row height]; 0 without one.
@@ -466,7 +522,9 @@ mod tests {
     use super::*;
     use crate::clips::{seq_bank_load, seq_host_create, seq_host_destroy, seq_notes_live, seq_result, seq_state};
     use bass_synth_dsp::miditools::TOOL_TRANSPOSE;
-    use bass_synth_dsp::roll::{FX_AUDITION, FX_COMMIT, FX_MARKS, FX_MARKS_FIRST, RULER_HEAD, RULER_ITEM, VIEW_HEAD};
+    use bass_synth_dsp::roll::{
+        FX_AUDITION, FX_COMMIT, FX_HOLD, FX_MARKS, FX_MARKS_FIRST, RULER_HEAD, RULER_ITEM, VIEW_HEAD,
+    };
 
     fn hr<'a>(h: *mut SeqHost) -> &'a mut SeqHost {
         unsafe { &mut *h }
@@ -552,13 +610,49 @@ mod tests {
             roll_offset(h, 0.0);
             roll_fit(h, 0, 0);
             assert_eq!(roll_ruler(h) as usize, RULER_HEAD + 2 * RULER_ITEM);
-            assert_eq!(roll_down(h, 1, 42.0, 20.0, 0), 0);
+            assert_eq!(roll_down(h, 1, 42.0, 20.0, 0), FX_HOLD);
             assert_eq!(roll_move(h, 1, 122.0, 20.0), FX_MARKS | FX_MARKS_FIRST);
             assert_eq!(seq_result(h, 1), 4.0);
-            assert_eq!(roll_marks_out(h), 4);
+            assert_eq!(roll_marks_out(h), 8);
             let ids = [seq::CLIP_LENGTH as f64, 16.0, seq::CLIP_OFFSET as f64, 4.0];
             assert_eq!(&hr(h).nums[..4], &ids);
             roll_up(h, 1, 122.0, 20.0, 1);
+            seq_host_destroy(h);
+        }
+    }
+
+    #[test]
+    fn the_offset_marker_menu_wraps_the_clip_to_begin_there() {
+        unsafe {
+            let h = seq_host_create();
+            seq_bank_load(h, 1, 2, 0);
+            roll_size(h, 360.0, 400.0, 16.0);
+            roll_loop(h, 0.0, 0.0);
+            roll_offset(h, 0.0);
+            roll_fit(h, 0, 0);
+            roll_load(h);
+            hr(h).roll.roll.notes = vec![RollNote::new(0, 2, 48, 8, false), RollNote::new(8, 2, 50, 8, false)];
+            write(h);
+            roll_commit(h);
+            let n = roll_mark_menu(h);
+            assert!(hr(h)
+                .text_in(n)
+                .contains("Wrap Clip to Begin Here\t0\nQuantize\t1/32\t1/16"));
+            assert_eq!(roll_wrap(h), 0, "the offset already is the start");
+            roll_offset(h, 4.0);
+            let x = 40.0 + 80.0;
+            assert_eq!(roll_mark_at(h, x, 20.0), 1);
+            assert_eq!(roll_down(h, 1, x, 20.0, 0), FX_HOLD);
+            assert_eq!(roll_hold(h, 1), 2);
+            roll_up(h, 1, x, 20.0, 1);
+            let n = roll_mark_menu(h);
+            assert!(hr(h).text_in(n).contains("Wrap Clip to Begin Here\t1"));
+            assert_eq!(roll_wrap(h), 1);
+            let starts: Vec<u8> = hr(h).banks.active_clip().notes.iter().map(|n| n.s).collect();
+            assert_eq!(starts, [0, 24]);
+            assert_eq!(hr(h).roll.roll.marks(), [16, 0]);
+            assert_eq!(roll_step(h, 1), 1, "one note-history step takes it back");
+            assert_eq!(hr(h).roll.roll.notes.iter().map(|n| n.s).collect::<Vec<_>>(), [0, 8]);
             seq_host_destroy(h);
         }
     }
