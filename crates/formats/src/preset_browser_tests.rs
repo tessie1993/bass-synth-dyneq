@@ -19,7 +19,7 @@ fn browser() -> Browser {
         preset("Deep Sub", Some("Bass"), &["Dark"], 2, 4_000.0, false),
         preset("Loose", None, &[], 0, 0.0, false),
     ];
-    let mut b = Browser::new();
+    let mut b = Browser::with_factory(&[]);
     b.set_user(&user_presets::write(&list));
     b
 }
@@ -34,7 +34,7 @@ fn folder_row(b: &Browser, path: &str) -> usize {
 
 #[test]
 fn an_empty_store_lists_init_alone() {
-    let b = Browser::new();
+    let b = Browser::with_factory(&[]);
     assert_eq!(names(&b), ["Init"]);
     let v = b.view(0.0);
     assert!(v.contains("\"status\":\"1 preset\""), "{v}");
@@ -413,4 +413,20 @@ fn a_new_current_preset_takes_the_selection_and_the_same_one_leaves_it() {
     b.set_current(KIND_INIT, 0, "");
     assert_eq!(b.selected, ["i"]);
     assert!(b.view(0.0).contains("\"info\":{\"name\":\"Init\""));
+}
+
+#[test]
+fn the_default_browser_files_the_factory_bank_by_category() {
+    let b = Browser::new();
+    let tree = b.folders();
+    let count = |p: &str| tree.iter().find(|f| f.path == p).map_or(0, |f| f.count);
+    assert_eq!(count("Factory"), 1 + presets::NUM_PRESETS);
+    assert!(count("Factory/Bass") > 0);
+    let filed: usize = presets::CATEGORIES.iter().map(|c| count(&format!("Factory/{c}"))).sum();
+    assert_eq!(
+        filed,
+        presets::NUM_PRESETS,
+        "every factory preset sits in a category folder"
+    );
+    assert!(names(&b).iter().any(|n| n == "Floor Sine"));
 }

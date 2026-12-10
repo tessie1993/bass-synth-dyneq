@@ -471,9 +471,8 @@ export function mountFxRack(parent, ctx) {
     list: () => host.listFactoryPresets(0),
     apply: (i) => {
       applying = true;
-      host.applyFactoryPreset(0, i).finally(() => {
+      host.applyFactoryPreset(0, i, curBus).finally(() => {
         applying = false;
-        curBus = 0;
         presetSel.value = 'custom';
         syncRack(true);
       });

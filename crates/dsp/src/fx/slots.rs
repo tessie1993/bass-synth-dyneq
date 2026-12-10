@@ -205,12 +205,20 @@ impl SlotRack {
     /// Adds a copy of `kind` at the end of `bus` with the module's empty-rack params. False when the
     /// rack is full or the kind cannot be copied.
     pub fn add_copy(&mut self, p: &FxParams, kind: u8, bus: u8, sr: f32) -> bool {
+        self.add_copy_with(p, kind, bus, default_params(kind), sr)
+    }
+
+    /// Adds a copy of `kind` at the end of `bus` holding the module's params of `from`.
+    pub fn add_copy_with(&mut self, p: &FxParams, kind: u8, bus: u8, from: FxParams, sr: f32) -> bool {
         if !copyable(kind) || self.copies.len() >= MAX_COPIES {
             return false;
         }
+        let mut q = FxParams::default();
+        for id in kind_ids(kind) {
+            q.set_id(id, from.get_id(id).unwrap_or_else(|| fx_rack_default(id)));
+        }
         let last = rack_order(p)[FX_MODULES - 1];
-        self.copies
-            .push(new_copy(kind, bus.min(2), last, default_params(kind), sr));
+        self.copies.push(new_copy(kind, bus.min(2), last, q, sr));
         true
     }
 

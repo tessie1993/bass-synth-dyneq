@@ -1531,6 +1531,7 @@ export function mountSynthUi(container, host) {
         }
       }
       ctx.setTransform(wtCanvas.width / w, 0, 0, wtCanvas.height / h, 0, 0);
+      ctx.globalAlpha = 1;
       uiPaintWell(ctx, w, h, 'sig');
 
       // Subtle grid
@@ -1556,12 +1557,13 @@ export function mountSynthUi(container, host) {
           ? `F ${activeFrame + 1}/${frameCount}`
           : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
 
+      // An oscillator that is off still shows its table, dimmed under the label
       if (!enabled) {
         ctx.fillStyle = uiTint(UI_THEME.ink3, 0.45);
         ctx.font = '600 11px ui-monospace, monospace';
         ctx.fillText('BYPASSED', 10, 20);
-        return;
       }
+      ctx.globalAlpha = enabled ? 1 : 0.35;
       if (mode === MULTISAMPLE_MODE) {
         msView.draw(ctx);
         return;

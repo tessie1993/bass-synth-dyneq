@@ -373,6 +373,57 @@ mod tests {
         e
     }
 
+    fn rack(name: &str) -> usize {
+        (0..crate::factory_fx::fx_rack_preset_count())
+            .find(|&i| crate::factory_fx::fx_rack_preset(i).unwrap().name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_rack_preset_on_a_bus_leaves_the_other_buses_alone() {
+        let mut e = eng();
+        e.fx_rack_add(7, 0);
+        e.set_param(1456, 0.61);
+        e.fx_rack_add(3, 1);
+        e.apply_fx_rack_preset_on_bus(rack("Bass Clarity"), 1);
+        assert_eq!(e.fx_rack_visible(0), vec![7]);
+        assert!((e.get_param(1456) - 0.61).abs() < 1e-6);
+        let mut whole = eng();
+        whole.apply_fx_rack_preset(rack("Bass Clarity"));
+        assert_eq!(whole.fx_rack_visible(0).len(), 2);
+        assert_eq!(
+            e.fx_rack_visible(1),
+            whole.fx_rack_visible(0),
+            "the bus is emptied, then gets the preset in its order"
+        );
+        assert!(e.fx_rack_visible(2).is_empty());
+        assert!(e.fx.slots.copies.is_empty());
+    }
+
+    #[test]
+    fn a_rack_preset_module_busy_on_another_bus_comes_in_as_a_copy_with_the_preset_values() {
+        let mut e = eng();
+        e.fx_rack_add(7, 0);
+        e.set_param(1456, 0.61);
+        e.apply_fx_rack_preset_on_bus(rack("Small Room"), 2);
+        assert_eq!(e.fx_rack_visible(0), vec![7]);
+        assert!((e.get_param(1456) - 0.61).abs() < 1e-6);
+        assert_eq!(e.fx_slot_code(2, 0), 7 + SLOT_COPY);
+        let c = &e.fx.slots.copies[0];
+        assert_eq!((c.kind, c.bus), (7, 2));
+        assert!((c.params.get_id(1456).unwrap() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_multi_bus_rack_preset_lands_whole_on_the_chosen_bus() {
+        let mut e = eng();
+        e.apply_fx_rack_preset_on_bus(rack("Throw Bus"), 1);
+        let mut on = e.fx_rack_visible(1);
+        on.sort();
+        assert_eq!(on, vec![3, 7, 12]);
+        assert!(e.fx_rack_visible(0).is_empty() && e.fx_rack_visible(2).is_empty());
+    }
+
     #[test]
     fn init_follows_fx_rack_default() {
         let e = eng();
