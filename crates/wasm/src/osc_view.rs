@@ -17,6 +17,29 @@ pub unsafe extern "C" fn engine_osc_view(ptr: *mut WasmHost, osc: u32, w: f32, h
     host.osc_displays[slot(osc)].view(&host.engine, slot(osc), w, h, &mut host.ext_pcm[..n])
 }
 
+/// The Wavetable display of oscillator `osc` in its view for a `w` x `h` canvas: DISPLAY_ITEM records in the
+/// ext PCM buffer; returns the item count (0 in the other modes).
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_wt_view(ptr: *mut WasmHost, osc: u32, w: f32, h: f32) -> usize {
+    let host = &mut *ptr;
+    let n = host.ext_pcm.len() / ITEM_FLOATS * ITEM_FLOATS;
+    host.osc_displays[slot(osc)].wt_view(&host.engine, slot(osc), w, h, &mut host.ext_pcm[..n])
+}
+
+/// The WT_VIEW the Wavetable display of oscillator `osc` shows.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_wt_mode(ptr: *const WasmHost, osc: u32) -> u32 {
+    (*ptr).osc_displays[slot(osc)].wt as u32
+}
+
+/// Turns the Wavetable display of oscillator `osc` to its next view; returns that WT_VIEW.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_wt_mode_next(ptr: *mut WasmHost, osc: u32) -> u32 {
+    let d = &mut (*ptr).osc_displays[slot(osc)];
+    d.wt = d.wt.next();
+    d.wt as u32
+}
+
 /// The multisample envelope graph of oscillator `osc` as DISPLAY_ITEM records; returns the item count.
 #[no_mangle]
 pub unsafe extern "C" fn engine_ms_env_view(ptr: *mut WasmHost, osc: u32, w: f32, h: f32) -> usize {
@@ -76,7 +99,7 @@ pub unsafe extern "C" fn engine_osc_wheel(ptr: *mut WasmHost, osc: u32, x: f32, 
 mod tests {
     use super::*;
     use crate::{engine_create, engine_destroy, engine_set_param};
-    use bass_synth_dsp::osc_view::{Gesture, Style};
+    use bass_synth_dsp::osc_view::{Gesture, Style, WtView};
 
     #[test]
     fn display_and_marker_drag_go_through_the_exports() {
@@ -106,6 +129,35 @@ mod tests {
             engine_osc_wheel(h, 0, 120.0, 240.0, -500.0);
             let d = &(&*h).osc_displays[0];
             assert!(d.hi - d.lo < 1.0);
+            engine_destroy(h);
+        }
+    }
+
+    #[test]
+    fn wavetable_display_and_view_turns_go_through_the_exports() {
+        unsafe {
+            let h = engine_create(48_000.0);
+            assert_eq!(engine_osc_wt_mode(h, 0), WtView::Frames as u32);
+            assert_eq!(engine_osc_wt_mode(h, 1), WtView::Wave as u32);
+            let count = |h, style: Style| {
+                let n = engine_osc_wt_view(h, 0, 320.0, 140.0);
+                (&*h).ext_pcm[..n * ITEM_FLOATS]
+                    .chunks(ITEM_FLOATS)
+                    .filter(|i| i[5] == style as u8 as f32)
+                    .count()
+            };
+            assert!(count(h, Style::WtFrame) > 0 && count(h, Style::WtWave) == 0);
+            assert_eq!(engine_osc_wt_mode_next(h, 0), WtView::Wave as u32);
+            assert!(count(h, Style::WtWave) > 0 && count(h, Style::WtFrame) == 0);
+            engine_osc_pointer(h, 0, 0, Pointer::Down as u32, 100.0, 70.0, 320.0, 140.0);
+            assert_eq!(
+                engine_osc_pointer(h, 0, 0, Pointer::Up as u32, 101.0, 71.0, 320.0, 140.0),
+                0
+            );
+            assert_eq!(engine_osc_gesture(h), Gesture::View as u32);
+            assert_eq!(engine_osc_wt_mode(h, 0), WtView::Frames as u32);
+            engine_set_param(h, 101, 1.0);
+            assert_eq!(engine_osc_wt_view(h, 0, 320.0, 140.0), 0);
             engine_destroy(h);
         }
     }

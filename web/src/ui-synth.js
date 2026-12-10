@@ -27,6 +27,7 @@ import {
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
+  WT_VIEW_NAMES,
   WARP_MODE_NAMES,
   UNISON_STACK_NAMES,
   OSC_ROUTE_NAMES,
@@ -98,35 +99,65 @@ const DISPLAY_COLORS = {
   HANDLE: UI_THEME.ink,
   HANDLE_X: UI_THEME.modHi,
   ENV_DISABLED: uiTint(UI_THEME.ink3, 0.45),
+  WT_WAVE: UI_THEME.sig,
+  WT_FRAME: UI_THEME.sig,
+  WT_MORPH: UI_THEME.ink3,
+  WT_CURRENT: UI_THEME.ink,
+  WT_GRID: uiTint(UI_THEME.ink, 0.14),
+  WT_PHASE: uiTint(UI_THEME.mod, 0.6),
 };
-function paintDisplay(ctx, items) {
+// Traces drawn at the theme's trace width with its glow (the glow colour)
+const DISPLAY_TRACES = { WT_WAVE: UI_THEME.sig, WT_CURRENT: UI_THEME.sig };
+// Paints DISPLAY_ITEM records at `dim` of their level; touching lines of one style and level make one path
+function paintDisplay(ctx, items, dim = 1) {
   const fields = rustLayout('DISPLAY_ITEM');
   const at = Object.fromEntries(fields.map((f, k) => [f, k]));
   const colors = {};
+  const glows = {};
   Object.entries(DISPLAY_STYLE).forEach(([name, code]) => {
     colors[code] = DISPLAY_COLORS[name] || DISPLAY_COLORS.WAVE;
+    glows[code] = DISPLAY_TRACES[name];
   });
-  ctx.lineWidth = 1;
+  let path = null;
+  const endPath = () => {
+    if (!path) return;
+    const glow = glows[path.style];
+    ctx.lineWidth = glow ? UI_THEME.trace : 1;
+    if (glow) uiBloom(ctx, glow);
+    ctx.stroke();
+    if (glow) uiBloomOff(ctx);
+    path = null;
+  };
   for (let i = 0; i + fields.length <= items.length; i += fields.length) {
     const v = (f) => items[i + at[f]];
     const color = colors[v('style')];
-    ctx.globalAlpha = v('level');
-    if (v('shape') === DISPLAY_SHAPE.RECT) {
-      ctx.fillStyle = color;
-      ctx.fillRect(v('x0'), v('y0'), v('x1') - v('x0'), v('y1') - v('y0'));
-    } else if (v('shape') === DISPLAY_SHAPE.LINE) {
-      ctx.strokeStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(v('x0'), v('y0'));
+    if (v('shape') === DISPLAY_SHAPE.LINE) {
+      const joins = path && path.style === v('style') && path.level === v('level') && path.x === v('x0') && path.y === v('y0');
+      if (!joins) {
+        endPath();
+        ctx.globalAlpha = v('level') * dim;
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(v('x0'), v('y0'));
+        path = { style: v('style'), level: v('level') };
+      }
       ctx.lineTo(v('x1'), v('y1'));
-      ctx.stroke();
+      path.x = v('x1');
+      path.y = v('y1');
+      continue;
+    }
+    endPath();
+    ctx.globalAlpha = v('level') * dim;
+    ctx.fillStyle = color;
+    if (v('shape') === DISPLAY_SHAPE.RECT) {
+      ctx.fillRect(v('x0'), v('y0'), v('x1') - v('x0'), v('y1') - v('y0'));
     } else {
-      ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(v('x0'), v('y0'), v('x1'), 0, Math.PI * 2);
       ctx.fill();
     }
   }
+  endPath();
   ctx.globalAlpha = 1;
 }
 
@@ -1249,11 +1280,12 @@ export function mountSynthUi(container, host) {
     nextBtn.setAttribute('aria-label', `${oscLabels[o]} next source`);
     nextBtn.addEventListener('click', () => content.step(o, 1));
 
-    let is3D = o === 0;
+    // The view of the wavetable display (the Rust engine keeps it; a tap on the display turns it too)
     const viewToggle = document.createElement('button');
     viewToggle.type = 'button';
-    viewToggle.className = 's2-mini-btn s2-view-btn' + (is3D ? ' is-active' : '');
-    viewToggle.textContent = is3D ? '3D' : '2D';
+    viewToggle.className = 's2-mini-btn s2-view-btn';
+    viewToggle.title = 'Wavetable view: the played cycle or every frame (or tap the display)';
+    viewToggle.setAttribute('aria-label', `${oscLabels[o]} wavetable view`);
 
     // Morph frames of an imported table: a property of the table, stored with it and built into it
     const morphBtn = document.createElement('button');
@@ -1513,15 +1545,19 @@ export function mountSynthUi(container, host) {
       if (isMs()) msView.refresh();
     });
 
-    let oscItems = new Float32Array(0);
+    // Display lists the Rust engine drew, each for the canvas size it was asked for: the Sample, Granular and
+    // Spectral display, and the Wavetable display
+    const noItems = new Float32Array(0);
+    let oscItems = { items: noItems, w: DISPLAY_W, h: DISPLAY_H };
+    let wtItems = { items: noItems, w: DISPLAY_W, h: DISPLAY_H };
+    let cssSize = { w: DISPLAY_W, h: DISPLAY_H };
     const paintOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
-      // Drawn in a 240 x 104 space scaled to the shown size (crisp at any height); a hidden canvas keeps its backing
-      const w = 240;
-      const h = 104;
+      // A hidden canvas keeps its backing and the size it was last shown at
       const r = wtCanvas.getBoundingClientRect();
       if (r.width >= 2 && r.height >= 2) {
+        cssSize = { w: r.width, h: r.height };
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const bw = Math.round(r.width * dpr);
         const bh = Math.round(r.height * dpr);
@@ -1530,129 +1566,84 @@ export function mountSynthUi(container, host) {
           wtCanvas.height = bh;
         }
       }
+      const mode = Math.round(host.getParam(pMode));
+      const shown = mode === MULTISAMPLE_MODE ? { items: noItems, w: DISPLAY_W, h: DISPLAY_H } : mode === 0 ? wtItems : oscItems;
+      const { w, h } = shown;
       ctx.setTransform(wtCanvas.width / w, 0, 0, wtCanvas.height / h, 0, 0);
+      ctx.globalAlpha = 1;
       uiPaintWell(ctx, w, h, 'sig');
 
-      // Subtle grid
-      ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, h * 0.5);
-      ctx.lineTo(w, h * 0.5);
-      ctx.moveTo(w * 0.5, 0);
-      ctx.lineTo(w * 0.5, h);
-      ctx.stroke();
+      if (mode !== 0) {
+        ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, h * 0.5);
+        ctx.lineTo(w, h * 0.5);
+        ctx.moveTo(w * 0.5, 0);
+        ctx.lineTo(w * 0.5, h);
+        ctx.stroke();
+      }
 
-      const mode = Math.round(host.getParam(pMode));
       const bank = Math.round(host.getParam(pBank));
       const wtPos = host.getParam(pWtPos);
       const enabled = host.getParam(pEn) >= 0.5;
       const view = host.getWavetableView(bank, wtPos);
-      const frameCount = view.frames;
-      const activeFrame = view.current;
-
       wtBadge.textContent =
         mode === 0
-          ? `F ${activeFrame + 1}/${frameCount}`
+          ? `F ${view.current + 1}/${view.frames}`
           : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
 
+      // An oscillator that is off still shows its table, dimmed under the label
       if (!enabled) {
         ctx.fillStyle = uiTint(UI_THEME.ink3, 0.45);
         ctx.font = '600 11px ui-monospace, monospace';
         ctx.fillText('BYPASSED', 10, 20);
-        return;
       }
+      const dim = enabled ? 1 : 0.35;
       if (mode === MULTISAMPLE_MODE) {
+        ctx.globalAlpha = dim;
         msView.draw(ctx);
+        ctx.globalAlpha = 1;
         return;
       }
-
-      if (mode !== 0) {
-        // Sample, Granular, Spectral: the display list the Rust engine draws (waveform or spectrogram, markers,
-        // playhead, grains)
-        paintDisplay(ctx, oscItems);
-        return;
-      }
-
-      if (is3D && mode === 0) {
-        // 3D waterfall: every frame up to 32, else 32 frames spread evenly with the current one drawn
-        // 3D waterfall of the frames the Rust engine picks (view.draw), back to front
-        const slices = view.draw.length;
-        for (let i = slices - 1; i >= 0; i--) {
-          const f = view.draw[i];
-          const samples = host.getWavetablePreview(bank, f);
-          const depth = slices > 1 ? i / (slices - 1) : 0;
-          const xOff = 12 + depth * 28;
-          const yBase = h * 0.64 - depth * 32;
-          const xSpan = w - 48;
-          const ampScale = 18 - depth * 4;
-          const isCur = f === activeFrame;
-
-          ctx.beginPath();
-          for (let i = 0; i < samples.length; i++) {
-            const x = xOff + (i / (samples.length - 1)) * xSpan;
-            const y = yBase - samples[i] * ampScale;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.strokeStyle = isCur ? UI_THEME.ink : uiTint(UI_THEME.sig, 0.38);
-          ctx.lineWidth = isCur ? UI_THEME.trace : 1;
-          if (isCur) uiBloom(ctx, UI_THEME.sig);
-          ctx.stroke();
-          if (isCur) uiBloomOff(ctx);
-        }
-      } else {
-        // 2D crisp waveform: a wavetable shows the cycle as it plays (warps included) and where a note starts
-        const samples = mode === 0 ? host.getOscCycle(o) : host.getWavetablePreview(bank, activeFrame);
-        const mark = mode === 0 ? host.oscPhaseMark(o) : -1;
-        let markX = -1;
-        ctx.beginPath();
-        for (let i = 0; i < samples.length; i++) {
-          const x = 6 + (i / (samples.length - 1)) * (w - 12);
-          const y = h * 0.5 - samples[i] * (h * 0.38);
-          if (i === mark) markX = x;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = UI_THEME.sig;
-        ctx.lineWidth = UI_THEME.trace;
-        uiBloom(ctx, UI_THEME.sig);
-        ctx.stroke();
-        uiBloomOff(ctx);
-        if (markX >= 0) {
-          ctx.strokeStyle = uiTint(UI_THEME.mod, 0.6);
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(markX, 0);
-          ctx.lineTo(markX, h);
-          ctx.stroke();
-        }
-      }
+      // Sample, Granular, Spectral: waveform or spectrogram, markers, playhead, grains; Wavetable: the played cycle
+      // or the frames
+      paintDisplay(ctx, shown.items, dim);
     };
     const drawOscDisplay = pgOncePerFrame(paintOscDisplay);
-
-    viewToggle.addEventListener('click', () => {
-      is3D = !is3D;
-      viewToggle.textContent = is3D ? '3D' : '2D';
-      viewToggle.classList.toggle('is-active', is3D);
-      drawOscDisplay();
-    });
 
     // Display gestures: the Rust engine decides what a press, drag, double click or wheel does (WT POS scrub,
     // marker drags, zoom and pan)
     const refreshOscView = () => {
       if (!card.isConnected || document.hidden || isMs()) return;
-      host.oscView(o, DISPLAY_W, DISPLAY_H, false).then(
+      const { w, h } = cssSize;
+      if ((host.getParam(pMode) | 0) === 0) {
+        oscItems = { items: noItems, w, h };
+        host.oscWtView(o, w, h).then(
+          (v) => {
+            wtItems = { items: v.items, w, h };
+            viewToggle.textContent = WT_VIEW_NAMES[v.view] || '';
+            drawOscDisplay();
+          },
+          () => {},
+        );
+        return;
+      }
+      host.oscView(o, w, h, false).then(
         (items) => {
-          oscItems = items;
+          oscItems = { items, w, h };
           drawOscDisplay();
         },
         () => {},
       );
     };
+    const refreshOscSoon = pgOncePerFrame(refreshOscView);
+    viewToggle.addEventListener('click', () => {
+      host.oscWtViewNext(o).then(refreshOscView, () => {});
+    });
     // Playhead and grains move without param changes: poll while the Rust engine draws this display
     setInterval(() => {
-      if (oscItems.length) refreshOscView();
+      if (oscItems.items.length) refreshOscView();
     }, DISPLAY_POLL_MS);
     const displayPointer = (e, phase) => {
       const r = wtCanvas.getBoundingClientRect();
@@ -1687,7 +1678,7 @@ export function mountSynthUi(container, host) {
     wtCanvas.addEventListener(
       'wheel',
       (e) => {
-        if (!oscItems.length) return;
+        if (!oscItems.items.length) return;
         e.preventDefault();
         const r = wtCanvas.getBoundingClientRect();
         host.oscWheel(o, e.clientX - r.left, r.width, e.deltaY);
@@ -1705,13 +1696,21 @@ export function mountSynthUi(container, host) {
       syncSource();
       syncMorph();
       drawOscDisplay();
+      refreshOscSoon();
     });
     [pMode, pBank].forEach((id) => registerSync(id, syncMorph));
-    [pW1Mode, pW1Amt, pW2Mode, pW2Amt, oscParam(o, 11), PARAM_ID.OSC_SYNC_VAR_BASE + o].forEach((id) => registerSync(id, drawOscDisplay));
+    [pW1Mode, pW1Amt, pW2Mode, pW2Amt, oscParam(o, 11), PARAM_ID.OSC_SYNC_VAR_BASE + o].forEach((id) => registerSync(id, refreshOscSoon));
     syncSource();
     syncMorph();
-    oscDisplays.push(drawOscDisplay);
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => drawOscDisplay()).observe(wtCanvas);
+    oscDisplays.push(() => {
+      drawOscDisplay();
+      refreshOscSoon();
+    });
+    if (typeof ResizeObserver === 'function')
+      new ResizeObserver(() => {
+        drawOscDisplay();
+        refreshOscSoon();
+      }).observe(wtCanvas);
 
     // Metallic Lower Chassis Controls
     const chassis = document.createElement('div');

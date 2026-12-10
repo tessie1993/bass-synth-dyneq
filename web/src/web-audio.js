@@ -48,6 +48,7 @@ export const WT_BANK_NAMES = rustLabels('WT_BANK');
 export const SAMPLE_BANK_NAMES = rustLabels('SAMPLE_BANK');
 export const SAMPLE_LOOP_NAMES = rustLabels('SAMPLE_LOOP');
 export const OSC_MODE_NAMES = rustLabels('OSC_MODE');
+export const WT_VIEW_NAMES = rustLabels('WT_VIEW');
 export const WARP_MODE_NAMES = rustLabels('WARP_MODE');
 export const OSC_ROUTE_NAMES = rustLabels('OSC_ROUTE');
 export const MIX_CHANNEL_NAMES = rustLabels('MIX_CHANNEL');
@@ -1648,6 +1649,20 @@ export class WebAudioHost {
   oscView(osc, w, h, env) {
     const call = _aeCall(env ? 'engine_ms_env_view' : 'engine_osc_view', [osc >>> 0, w, h], { out: 'ext', mul: _aeStride('DISPLAY_ITEM') });
     return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // { items: DISPLAY_ITEM records, view: WT_VIEW } of the Wavetable display of `osc` for a w x h px canvas.
+  oscWtView(osc, w, h) {
+    const calls = [
+      _aeCall('engine_osc_wt_view', [osc >>> 0, w, h], { out: 'ext', mul: _aeStride('DISPLAY_ITEM') }),
+      _aeCall('engine_osc_wt_mode', [osc >>> 0]),
+    ];
+    return this._call(calls, { ask: true, quiet: true }).then((r) => ({ items: r[0].data, view: r[1] }));
+  }
+
+  // Turns the Wavetable display of `osc` to its next view.
+  oscWtViewNext(osc) {
+    return this._call([_aeCall('engine_osc_wt_mode_next', [osc >>> 0])], { ask: true, quiet: true });
   }
 
   // A pointer event on the display of `osc` (env: its envelope graph), in px of a w x h display: the Rust engine
