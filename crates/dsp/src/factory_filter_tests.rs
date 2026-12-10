@@ -100,7 +100,7 @@ fn filter_apply_touches_one_filter_only() {
     for f in 0..2 {
         eng.apply_preset(5);
         let before: Vec<f32> = (0..4000).map(|id| eng.get_param(id)).collect();
-        let slots_before: Vec<(u8, u32)> = eng.mod_slots.iter().map(|s| (s.source as u8, s.dest)).collect();
+        let slots_before: Vec<(u8, u32)> = eng.params.mod_slots.iter().map(|s| (s.source as u8, s.dest)).collect();
         for i in 0..FILTER_PRESETS.len() {
             eng.apply_filter_preset(i, f);
             for id in 0..4000u32 {
@@ -115,12 +115,12 @@ fn filter_apply_touches_one_filter_only() {
                 assert!((got - want).abs() < 1e-3 * want.max(1.0), "preset {i} knob {k}: {got} != {want}");
             }
             let (_, esrc, _, lsrc) = filter_mod_sources(f);
-            for (s, b) in eng.mod_slots.iter().zip(&slots_before) {
+            for (s, b) in eng.params.mod_slots.iter().zip(&slots_before) {
                 if (s.source as u8, s.dest) != *b {
                     assert!(s.dest == base + 2 && (s.source == esrc || s.source == lsrc) || s.source == ModSource::None, "preset {i}");
                 }
             }
-            let routes = eng.mod_slots.iter().filter(|s| s.dest == base + 2 && (s.source == esrc || s.source == lsrc)).count();
+            let routes = eng.params.mod_slots.iter().filter(|s| s.dest == base + 2 && (s.source == esrc || s.source == lsrc)).count();
             let want = FILTER_PRESETS[i].env.map_or(0, |_| 1) + FILTER_PRESETS[i].lfo.map_or(0, |_| 1);
             assert_eq!(routes, want, "preset {i} filter {f}");
         }

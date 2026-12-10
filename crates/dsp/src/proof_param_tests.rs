@@ -400,7 +400,7 @@ fn arm_dest(e: &mut BassSynthEngine, id: u32) {
         let l = (id - LFO_BUS_PARAM_BASE) / 8;
         let bus = (id - LFO_BUS_PARAM_BASE) % 8 + 1;
         e.set_param(1780 + l, 1.0);
-        e.lfo_params[l as usize].graph.bus[1] = (bus << 4) as u16;
+        e.params.lfo_params[l as usize].graph.bus[1] = (bus << 4) as u16;
     }
 }
 

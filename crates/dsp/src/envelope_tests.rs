@@ -454,7 +454,7 @@ fn factory_presets_keep_their_envelope_times_and_shapes() {
             assert_eq!(e.get_param(id), old.base[env][k as usize], "{} param {id}", p.name);
         }
         for env in 0..NUM_ENVS {
-            let q = e.env_params[env];
+            let q = e.params.env_params[env];
             for (k, rising) in [(0, true), (1, false), (2, false)] {
                 let c = (old.base[env][6] + old.curves[env][k]).clamp(-1.0, 1.0);
                 let worst = (0..=32)
@@ -572,7 +572,7 @@ fn lfo_after_second_note(mono: bool, legato: bool, trig: f32, lfo_mono: bool) ->
     e.set_param(232, trig);
     e.set_param(1701, if lfo_mono { 1.0 } else { 0.0 });
     // A MONO LFO only runs while it is routed
-    e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Lfo1, 118, 0.1, false);
+    e.params.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Lfo1, 118, 0.1, false);
     e.note_on(45, 1.0);
     run(&mut e, ms(30.0));
     e.note_on(52, 1.0);
@@ -855,7 +855,7 @@ fn macro_env_engine(mono: bool, dest: u32, amt: f32) -> BassSynthEngine {
     e.init_patch();
     e.set_param(2, if mono { 1.0 } else { 0.0 });
     e.set_param(10, 1.0);
-    e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, dest, amt, false);
+    e.params.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, dest, amt, false);
     run(&mut e, ms(50.0));
     e
 }
@@ -888,7 +888,7 @@ fn hold_modulation_moves_a_running_hold() {
         e.note_on(45, 1.0);
         run(&mut e, ms(10.0));
         assert_eq!(e.voices[0].envs[2].value, 1.0, "holding");
-        e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, 221, amt, false);
+        e.params.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, 221, amt, false);
         e.set_param(10, 1.0);
         run(&mut e, ms(200.0));
         assert_eq!(
@@ -929,8 +929,8 @@ fn factory_env_time_rows_keep_their_old_reach() {
                 continue;
             };
             let reach = if md.bipolar { 0.5 * md.amt } else { md.amt };
-            let ep = e.env_params[env];
-            let slot = &e.mod_slots[n];
+            let ep = e.params.env_params[env];
+            let slot = &e.params.mod_slots[n];
             let mut m = [0.0; ENV_MOD_FIELDS];
             m[k as usize] = if slot.bipolar { 0.5 * slot.amount } else { slot.amount };
             let (now, was) = (time_of(&ep.with_mod(&m), k), old_end(&ep, k, reach));
@@ -952,7 +952,12 @@ fn factory_presets_restart_stolen_voices() {
     let mut e = BassSynthEngine::new(SR);
     for p in &PATCHES {
         e.apply_factory(p);
-        assert_eq!(e.env_params.iter().all(|q| q.steal_restart), !e.mono_mode, "{}", p.name);
+        assert_eq!(
+            e.params.env_params.iter().all(|q| q.steal_restart),
+            !e.params.mono_mode,
+            "{}",
+            p.name
+        );
     }
 }
 

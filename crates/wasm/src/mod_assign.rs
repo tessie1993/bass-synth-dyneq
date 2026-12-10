@@ -443,7 +443,10 @@ mod tests {
             let had = (&(*e).ext_pcm)[wheel as usize];
             let made = mod_link(e, wheel, dest);
             assert!(made > 0, "{made}");
-            assert_eq!((&(*e).engine.mod_slots)[made as usize - 1].source, ModSource::ModWheel);
+            assert_eq!(
+                (&(*e).engine.params.mod_slots)[made as usize - 1].source,
+                ModSource::ModWheel
+            );
             mod_source_counts(e);
             assert_eq!((&(*e).ext_pcm)[wheel as usize], had + 1.0, "the strip's badge");
             assert_eq!(mod_link(e, wheel, dest), 0, "dragged again: kept");

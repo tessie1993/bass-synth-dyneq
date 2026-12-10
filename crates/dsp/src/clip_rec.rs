@@ -259,7 +259,7 @@ impl BassSynthEngine {
     }
 
     fn rec_launch(&mut self) {
-        let a = self.clip_slot as usize;
+        let a = self.params.clip_slot as usize;
         if !self.clip.is_active() {
             self.clip_slot_play(a);
         }
@@ -280,9 +280,9 @@ impl BassSynthEngine {
 
     /// Samples per clip tick at the current tempo, RATE and feel.
     fn rec_tick_samples(&self) -> f32 {
-        let p = &self.clip_params;
+        let p = &self.params.clip_params;
         let rate = CLIP_RATES[(p.rate as usize).min(CLIP_RATES.len() - 1)];
-        self.sample_rate * 60.0 * p.feel_mul() / (self.bpm.clamp(40.0, 240.0) * 8.0 * rate)
+        self.sample_rate * 60.0 * p.feel_mul() / (self.params.bpm.clamp(40.0, 240.0) * 8.0 * rate)
     }
 
     /// Where the playhead is, in fractional ticks, or None while the clip is not playing.
@@ -297,7 +297,7 @@ impl BassSynthEngine {
         let sr = self.sample_rate;
         match self.clip_rec.phase {
             PHASE_COUNT_IN => {
-                let beat = sr * 60.0 / self.bpm.clamp(40.0, 240.0);
+                let beat = sr * 60.0 / self.params.bpm.clamp(40.0, 240.0);
                 let r = &mut self.clip_rec;
                 if r.to_beat <= 0.0 {
                     if r.beats_left == 0 {
@@ -328,7 +328,7 @@ impl BassSynthEngine {
                     r.since += 1.0;
                 }
                 if r.mode == REC_EXTEND && pos >= 0.0 {
-                    let p = &mut self.clip_params;
+                    let p = &mut self.params.clip_params;
                     let len_t = p.length as i32 * 2;
                     // grow before the last tick plays, so the playhead runs on instead of looping
                     if p.loop_ticks(len_t).1 == len_t && pos as i32 + 2 >= len_t && p.length < CLIP_MAX_SIXTEENTHS {
@@ -353,9 +353,12 @@ impl BassSynthEngine {
             return;
         };
         let grid = self.clip_rec.grid;
-        let start = quantise_start(raw, grid, self.clip_params.length as i32 * 2);
+        let start = quantise_start(raw, grid, self.params.clip_params.length as i32 * 2);
         let len = quantise_len(0.0, 0.0, grid, 0.0);
-        let Some(slot) = place(&mut self.clip.notes, ClipNote::at(start, len, pitch, vel)) else {
+        let Some(slot) = place(
+            &mut self.params.clip_pattern.notes,
+            ClipNote::at(start, len, pitch, vel),
+        ) else {
             return;
         };
         self.clip_rec.held[h] = Held {
@@ -375,10 +378,10 @@ impl BassSynthEngine {
         let held = self.clip_rec.held[h];
         self.clip_rec.held[h].on = false;
         let Some(raw_end) = self.rec_pos() else { return };
-        let len_t = self.clip_params.length as i32 * 2;
-        let (lo, hi) = self.clip_params.loop_ticks(len_t);
+        let len_t = self.params.clip_params.length as i32 * 2;
+        let (lo, hi) = self.params.clip_params.loop_ticks(len_t);
         let len = quantise_len(held.raw, raw_end, self.clip_rec.grid, (hi - lo) as f32);
-        let n = &mut self.clip.notes[held.slot as usize];
+        let n = &mut self.params.clip_pattern.notes[held.slot as usize];
         if n.len > 0 && n.start == held.start && n.pitch == pitch {
             n.len = len;
         }
@@ -552,7 +555,8 @@ mod tests {
 
     fn notes(e: &BassSynthEngine) -> Vec<(u16, u8, u8)> {
         let mut v: Vec<_> = e
-            .clip
+            .params
+            .clip_pattern
             .notes
             .iter()
             .filter(|n| n.len > 0)

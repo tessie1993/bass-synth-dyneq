@@ -452,7 +452,7 @@ impl crate::BassSynthEngine {
                 self.set_param(id, m.default);
             }
         }
-        if let Some(p) = self.osc_params.get_mut(o) {
+        if let Some(p) = self.params.osc_params.get_mut(o) {
             p.opts.captured = [0.0; MAX_UNISON];
         }
         self.osc_mods_clear(o)
@@ -464,7 +464,7 @@ impl crate::BassSynthEngine {
         let o = o.min(2);
         let rows = match panel {
             PANEL_UNISON => unison_rows(o, self.osc_plays_sample(o)),
-            _ => option_rows(&self.osc_params[o], o),
+            _ => option_rows(&self.params.osc_params[o], o),
         };
         let n = rows.len().min(out.len() / ROW_FIELDS);
         for (r, dst) in rows.iter().zip(out.chunks_exact_mut(ROW_FIELDS)).take(n) {
@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(back.get_param(opt_id(2, K_FM1)), 2.0);
         assert!(e.import_patch("BSP8\n0=0.5\n"));
         for o in 0..3 {
-            assert_eq!(e.osc_params[o].opts, OscOpts::for_osc(o));
+            assert_eq!(e.params.osc_params[o].opts, OscOpts::for_osc(o));
         }
     }
 

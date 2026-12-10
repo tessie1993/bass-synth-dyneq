@@ -117,10 +117,10 @@ impl BassSynthEngine {
         if slot >= SLOTS {
             return 0;
         }
-        let a = self.clip_slot as usize;
+        let a = self.params.clip_slot as usize;
         let others = (0..SLOTS).any(|k| k != a && self.clip_rack[k].is_active());
         let playing = if slot == a {
-            self.pattern_playing || self.clip.is_active()
+            self.params.pattern_playing || self.clip.is_active()
         } else {
             self.clip_rack[slot].is_active()
         };
@@ -129,8 +129,8 @@ impl BassSynthEngine {
                 self.set_pattern_playing(false);
             } else {
                 self.clip_launch(slot, false);
-                if slot == a && self.pattern_playing {
-                    self.pattern_playing = false;
+                if slot == a && self.params.pattern_playing {
+                    self.params.pattern_playing = false;
                     self.notices.push(8);
                 }
             }
@@ -139,7 +139,7 @@ impl BassSynthEngine {
         if slot != a && !self.clip_rack_ok[slot] {
             return 0;
         }
-        if !self.clip_params.enabled {
+        if !self.params.clip_params.enabled {
             self.set_param(crate::param_ids::seq::CLIP_ON, 1.0);
         }
         if slot == a && !others {
@@ -157,15 +157,15 @@ impl BassSynthEngine {
         if slot >= SLOTS {
             return 0;
         }
-        if self.arp_params.enabled && self.arp_slot_playing() == slot {
+        if self.params.arp_params.enabled && self.arp_slot_playing() == slot {
             self.set_param(crate::param_ids::seq::ARP_ON, 0.0);
             return 2;
         }
-        let selected = slot == self.arp_slot as usize;
+        let selected = slot == self.params.arp_slot as usize;
         if !selected && !self.arp_rack_ok[slot] {
             return 0;
         }
-        if !self.arp_params.enabled {
+        if !self.params.arp_params.enabled {
             self.set_param(crate::param_ids::seq::ARP_ON, 1.0);
         }
         self.arp_play_slot = (!selected).then_some(slot);
@@ -180,15 +180,15 @@ impl BassSynthEngine {
                 .clip_rack
                 .iter()
                 .enumerate()
-                .any(|(k, c)| k != self.clip_slot as usize && c.is_active())
+                .any(|(k, c)| k != self.params.clip_slot as usize && c.is_active())
     }
 
     /// Settings rack slot `k` plays by: its own, with CLIP on/off and swing from the module.
     pub(crate) fn rack_clip_params(&self, k: usize) -> ClipParams {
-        let mut p = self.clip_rack_params[k];
-        p.enabled = self.clip_params.enabled;
-        p.swing = self.clip_params.swing;
-        p.swing_div = self.clip_params.swing_div;
+        let mut p = self.params.clip_rack_params[k];
+        p.enabled = self.params.clip_params.enabled;
+        p.swing = self.params.clip_params.swing;
+        p.swing_div = self.params.clip_params.swing_div;
         p
     }
 
@@ -196,7 +196,7 @@ impl BassSynthEngine {
     pub fn clip_slots_playing(&self) -> u32 {
         let mut mask = 0;
         for (k, c) in self.clip_rack.iter().enumerate() {
-            let on = if k == self.clip_slot as usize {
+            let on = if k == self.params.clip_slot as usize {
                 self.clip.is_active()
             } else {
                 c.is_active()
@@ -213,35 +213,31 @@ impl BassSynthEngine {
     /// was doing; under Mono the one running player carries on with the new slot. The clip parameters keep
     /// their values until the host writes the new slot's, so a value the host skips as unchanged is right.
     pub(crate) fn select_clip_slot(&mut self, k: usize) {
-        let a = self.clip_slot as usize;
+        let a = self.params.clip_slot as usize;
         if k == a || k >= SLOTS {
             return;
         }
         self.rec_stop();
-        let p = self.clip_params;
+        let p = self.params.clip_params;
         let mut parked = Clip::default();
-        parked.notes = self.clip.notes;
-        parked.lanes = self.clip.lanes;
-        if self.clip_trigger == TRIGGER_POLY || self.clip_rack[k].is_active() {
+        if self.params.clip_trigger == TRIGGER_POLY || self.clip_rack[k].is_active() {
             self.clip.drop_keys(&p);
             parked = self.clip;
-            let mut next = self.clip_rack[k];
-            next.notes = self.clip.notes;
-            next.lanes = self.clip.lanes;
-            self.clip = next;
+            self.clip = self.clip_rack[k];
         }
         self.clip_rack[a] = parked;
-        self.clip_rack_params[a] = p;
+        self.clip_rack_pats[a] = self.params.clip_pattern;
+        self.params.clip_rack_params[a] = p;
         self.clip_rack_ok[a] = true;
         self.clip_rack[k] = Clip::default();
-        self.clip_slot = k as u8;
+        self.params.clip_slot = k as u8;
     }
 
     /// TRIGGER MODE Mono: a slot whose launch lands on this tick stops every other slot before they play it.
     pub(crate) fn mono_clip_launch(&mut self) {
-        let a = self.clip_slot as usize;
+        let a = self.params.clip_slot as usize;
         let mut land = usize::MAX;
-        if self.clip.lands(&self.clip_params, self.song_beats) {
+        if self.clip.lands(&self.params.clip_params, self.song_beats) {
             land = a;
         }
         for k in 0..SLOTS {
@@ -259,8 +255,8 @@ impl BassSynthEngine {
 
     /// Stops every slot but `keep`.
     pub(crate) fn stop_clips_but(&mut self, keep: usize) {
-        if keep != self.clip_slot as usize && self.clip.is_active() {
-            let p = self.clip_params;
+        if keep != self.params.clip_slot as usize && self.clip.is_active() {
+            let p = self.params.clip_params;
             self.clip.halt(&p);
         }
         self.stop_rack_clips(keep);
@@ -269,7 +265,7 @@ impl BassSynthEngine {
     /// Stops every rack slot but `keep`.
     pub(crate) fn stop_rack_clips(&mut self, keep: usize) {
         for k in 0..SLOTS {
-            if k != keep && k != self.clip_slot as usize && self.clip_rack[k].is_active() {
+            if k != keep && k != self.params.clip_slot as usize && self.clip_rack[k].is_active() {
                 let p = self.rack_clip_params(k);
                 self.clip_rack[k].halt(&p);
             }
@@ -299,8 +295,8 @@ impl BassSynthEngine {
                 continue;
             }
             let v = v.clamp(0.0, 1.0);
-            if self.macros[i] != v {
-                self.macros[i] = v;
+            if self.params.macros[i] != v {
+                self.params.macros[i] = v;
                 self.notices.push(10 + i as u32);
             }
         }
@@ -308,7 +304,7 @@ impl BassSynthEngine {
 
     /// A note another slot already holds starts again; it ends when the last slot holding it lets go.
     fn clip_note_on(&mut self, n: u8, vel: f32) {
-        let c = self.kb.conform(n);
+        let c = self.params.kb.conform(n);
         self.seq_log.push(seqlog::SRC_CLIP, c, vel);
         let held = self.clip_held[c as usize];
         if held > 0 {
@@ -319,7 +315,7 @@ impl BassSynthEngine {
     }
 
     fn clip_note_off(&mut self, n: u8) {
-        let c = self.kb.conform(n);
+        let c = self.params.kb.conform(n);
         self.seq_log.push(seqlog::SRC_CLIP, c, 0.0);
         let held = self.clip_held[c as usize];
         if held > 1 {
@@ -341,18 +337,18 @@ impl BassSynthEngine {
     /// Clip slot k for the k-th note of the octave: with NOTE GATE the slot plays while the note is held;
     /// without it a note launches the slot and the next one stops it, as the CLIP keyboard does.
     fn clip_trigger_note(&mut self, note: u8, down: bool) -> bool {
-        let Some(k) = trigger_slot(self.clip_trig_oct, note) else {
+        let Some(k) = trigger_slot(self.params.clip_trig_oct, note) else {
             return false;
         };
-        if !self.clip_params.enabled {
+        if !self.params.clip_params.enabled {
             return false;
         }
-        let a = self.clip_slot as usize;
+        let a = self.params.clip_slot as usize;
         if k != a && !self.clip_rack_ok[k] {
             return true;
         }
         let p = if k == a {
-            self.clip_params
+            self.params.clip_params
         } else {
             self.rack_clip_params(k)
         };
@@ -365,8 +361,8 @@ impl BassSynthEngine {
         } else {
             c.launch(&p, quantise, note as i16);
         }
-        if down && k == a && !self.pattern_playing && self.clip.transport_on() {
-            self.pattern_playing = true;
+        if down && k == a && !self.params.pattern_playing && self.clip.transport_on() {
+            self.params.pattern_playing = true;
             self.notices.push(8);
         }
         true
@@ -375,14 +371,14 @@ impl BassSynthEngine {
     /// Arp slot k for the k-th note of the octave: the arp plays that slot's settings from the next launch
     /// (RETRIGGER LAUNCH on the LAUNCH QUANT grid); a note of the selected slot returns to it.
     fn arp_trigger_note(&mut self, note: u8, down: bool) -> bool {
-        let Some(k) = trigger_slot(self.arp_trig_oct, note) else {
+        let Some(k) = trigger_slot(self.params.arp_trig_oct, note) else {
             return false;
         };
-        if !self.arp_params.enabled {
+        if !self.params.arp_params.enabled {
             return false;
         }
-        if down && (k == self.arp_slot as usize || self.arp_rack_ok[k]) {
-            self.arp_play_slot = (k != self.arp_slot as usize).then_some(k);
+        if down && (k == self.params.arp_slot as usize || self.arp_rack_ok[k]) {
+            self.arp_play_slot = (k != self.params.arp_slot as usize).then_some(k);
             self.arp.launch();
         }
         true
@@ -391,19 +387,19 @@ impl BassSynthEngine {
     /// Rack slot the arp plays instead of the selected one.
     pub(crate) fn arp_rack_playing(&self) -> Option<usize> {
         self.arp_play_slot
-            .filter(|&k| k != self.arp_slot as usize && k < SLOTS && self.arp_rack_ok[k])
+            .filter(|&k| k != self.params.arp_slot as usize && k < SLOTS && self.arp_rack_ok[k])
     }
 
     /// Arp slot the arp plays: the selected one, or the one a trigger note picked.
     pub fn arp_slot_playing(&self) -> usize {
-        self.arp_rack_playing().unwrap_or(self.arp_slot as usize)
+        self.arp_rack_playing().unwrap_or(self.params.arp_slot as usize)
     }
 
     /// Puts rack slot `k` in the arp's place for a block (`into`), or back.
     pub(crate) fn swap_arp_rack(&mut self, k: usize, into: bool) {
-        core::mem::swap(&mut self.arp_params, &mut self.arp_rack[k]);
+        core::mem::swap(&mut self.params.arp_params, &mut self.params.arp_rack[k]);
         if into {
-            self.arp_params.copy_globals(&self.arp_rack[k]);
+            self.params.arp_params.copy_globals(&self.params.arp_rack[k]);
         }
         self.arp_swapped = into;
     }
@@ -412,25 +408,25 @@ impl BassSynthEngine {
     pub(crate) fn arp_live(&self) -> ArpParams {
         match self.arp_rack_playing() {
             Some(k) if !self.arp_swapped => {
-                let mut q = self.arp_rack[k];
-                q.copy_globals(&self.arp_params);
+                let mut q = self.params.arp_rack[k];
+                q.copy_globals(&self.params.arp_params);
                 q
             }
-            _ => self.arp_params,
+            _ => self.params.arp_params,
         }
     }
 
     /// Settings of arp slot `slot` in `seqbank::ARP_IDS` order, for trigger notes to pick. The selected slot
     /// plays from the arp parameters and is not written: returns false for it.
     pub fn arp_rack_write(&mut self, slot: usize, vals: &[f32]) -> bool {
-        if slot >= SLOTS || slot == self.arp_slot as usize {
+        if slot >= SLOTS || slot == self.params.arp_slot as usize {
             return false;
         }
-        core::mem::swap(&mut self.arp_params, &mut self.arp_rack[slot]);
+        core::mem::swap(&mut self.params.arp_params, &mut self.params.arp_rack[slot]);
         for (&id, &v) in seqbank::ARP_IDS.iter().zip(vals) {
             self.set_param(id, v);
         }
-        core::mem::swap(&mut self.arp_params, &mut self.arp_rack[slot]);
+        core::mem::swap(&mut self.params.arp_params, &mut self.params.arp_rack[slot]);
         self.arp_rack_ok[slot] = true;
         true
     }
@@ -438,16 +434,18 @@ impl BassSynthEngine {
     /// Notes and settings of clip slot `slot`, in `seqbank::CLIP_RACK_IDS` order, for the rack. The
     /// selected slot plays from the clip parameters and is not written: returns false for it.
     pub fn clip_rack_write(&mut self, slot: usize, vals: &[f32]) -> bool {
-        if slot >= SLOTS || slot == self.clip_slot as usize {
+        if slot >= SLOTS || slot == self.params.clip_slot as usize {
             return false;
         }
         core::mem::swap(&mut self.clip, &mut self.clip_rack[slot]);
-        core::mem::swap(&mut self.clip_params, &mut self.clip_rack_params[slot]);
+        core::mem::swap(&mut self.params.clip_params, &mut self.params.clip_rack_params[slot]);
+        core::mem::swap(&mut self.params.clip_pattern, &mut self.clip_rack_pats[slot]);
         for (&id, &v) in seqbank::CLIP_RACK_IDS.iter().zip(vals) {
             self.set_param(id, v);
         }
         core::mem::swap(&mut self.clip, &mut self.clip_rack[slot]);
-        core::mem::swap(&mut self.clip_params, &mut self.clip_rack_params[slot]);
+        core::mem::swap(&mut self.params.clip_params, &mut self.params.clip_rack_params[slot]);
+        core::mem::swap(&mut self.params.clip_pattern, &mut self.clip_rack_pats[slot]);
         self.clip_rack_ok[slot] = true;
         true
     }
@@ -460,12 +458,12 @@ impl BassSynthEngine {
             return false;
         }
         let quantise = self.any_clip_active() || self.arp.held_len() > 0;
-        if slot == self.clip_slot as usize {
-            let p = self.clip_params;
+        if slot == self.params.clip_slot as usize {
+            let p = self.params.clip_params;
             if on {
                 self.clip.launch(&p, quantise, -1);
-                if !self.pattern_playing && p.enabled {
-                    self.pattern_playing = true;
+                if !self.params.pattern_playing && p.enabled {
+                    self.params.pattern_playing = true;
                     self.notices.push(8);
                 }
             } else {

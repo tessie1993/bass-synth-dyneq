@@ -36,10 +36,9 @@ pub unsafe extern "C" fn midi_message(
     let arp_on = host.engine.get_param(PARAM_ARP_ON) >= 0.5;
     let mut actions = Vec::new();
     host.midi.handle(&bytes[..len.min(3)], arp_on, &mut actions);
-    let at = crate::input_frame(host, event_ms);
     for &action in &actions {
         if action != MidiAction::Learned {
-            crate::schedule(host, at, action);
+            host.engine.input_at(event_ms, action);
         }
     }
     for (row, action) in host.ext_pcm.chunks_exact_mut(ROW).zip(&actions) {

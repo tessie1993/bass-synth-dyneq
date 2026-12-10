@@ -495,7 +495,7 @@ fn organic(out: &mut Vec<FactoryLfoShape>) {
 impl crate::BassSynthEngine {
     /// Loads factory shape `index` into LFO `lfo`; with `apply_rate` also sets its suggested synced rate.
     pub fn load_factory_lfo_shape(&mut self, lfo: usize, index: usize, apply_rate: bool) -> bool {
-        let (Some(shape), Some(p)) = (factory_lfo_shapes().get(index), self.lfo_params.get_mut(lfo)) else { return false };
+        let (Some(shape), Some(p)) = (factory_lfo_shapes().get(index), self.params.lfo_params.get_mut(lfo)) else { return false };
         p.graph = shape.graph();
         p.graph_on = true;
         if p.mode == LfoMode::Custom {
@@ -662,21 +662,21 @@ mod tests {
         let mut eng = crate::BassSynthEngine::new(48_000.0);
         let lib = factory_lfo_shapes();
         let idx = lib.iter().position(|s| s.name == "Duck Eighth Tight").unwrap();
-        eng.lfo_params[2].sync_div = 0;
-        eng.lfo_params[2].mode = LfoMode::Custom;
+        eng.params.lfo_params[2].sync_div = 0;
+        eng.params.lfo_params[2].mode = LfoMode::Custom;
         assert!(eng.load_factory_lfo_shape(2, idx, false));
-        assert_eq!(eng.lfo_params[2].graph, lib[idx].graph());
-        assert!(eng.lfo_params[2].graph_on);
-        assert_eq!(eng.lfo_params[2].mode, LfoMode::Normal);
-        assert_eq!(eng.lfo_params[2].sync_div, 0);
+        assert_eq!(eng.params.lfo_params[2].graph, lib[idx].graph());
+        assert!(eng.params.lfo_params[2].graph_on);
+        assert_eq!(eng.params.lfo_params[2].mode, LfoMode::Normal);
+        assert_eq!(eng.params.lfo_params[2].sync_div, 0);
         assert!(eng.load_factory_lfo_shape(2, idx, true));
-        assert_eq!(eng.lfo_params[2].sync_div, DIV_EIGHTH);
-        assert!(eng.lfo_params[2].bpm_sync);
+        assert_eq!(eng.params.lfo_params[2].sync_div, DIV_EIGHTH);
+        assert!(eng.params.lfo_params[2].bpm_sync);
         assert!(!eng.load_factory_lfo_shape(2, lib.len(), true));
         assert!(!eng.load_factory_lfo_shape(99, 0, true));
         let patch = eng.export_patch();
         let mut other = crate::BassSynthEngine::new(48_000.0);
         assert!(other.import_patch(&patch));
-        assert_eq!(other.lfo_params[2].graph, lib[idx].graph());
+        assert_eq!(other.params.lfo_params[2].graph, lib[idx].graph());
     }
 }

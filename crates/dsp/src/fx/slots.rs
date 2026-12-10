@@ -667,14 +667,14 @@ mod tests {
     fn eng() -> BassSynthEngine {
         let mut e = BassSynthEngine::new(SR);
         e.fx_rack_init();
-        for s in e.mod_slots.iter_mut() {
+        for s in e.params.mod_slots.iter_mut() {
             *s = crate::modulation::ModSlot::default();
         }
         e
     }
 
     fn base() -> FxParams {
-        eng().fx_params
+        eng().params.fx_params
     }
 
     fn render_rack(rack: &mut FxRack, p: &FxParams, n: usize) -> Vec<(f32, f32)> {
@@ -688,7 +688,7 @@ mod tests {
         let mut e = BassSynthEngine::new(SR);
         for (i, preset) in FX_RACK_PRESETS.iter().enumerate() {
             e.apply_fx_rack_preset(i);
-            let p = e.fx_params;
+            let p = e.params.fx_params;
             assert!(e.fx.slots.is_empty());
             for bus in 0..3u8 {
                 let (mut a, mut b) = (FxRack::new(SR), FxRack::new(SR));
@@ -723,8 +723,8 @@ mod tests {
         assert!(b.fx.slots.is_empty());
         let (mut ra, mut rb) = (FxRack::new(SR), FxRack::new(SR));
         assert_eq!(
-            render_rack(&mut ra, &a.fx_params, 6000),
-            render_rack(&mut rb, &b.fx_params, 6000)
+            render_rack(&mut ra, &a.params.fx_params, 6000),
+            render_rack(&mut rb, &b.params.fx_params, 6000)
         );
     }
 
@@ -823,7 +823,7 @@ mod tests {
     fn kind_params(m: u8) -> FxParams {
         let mut e = eng();
         e.fx_slot_add(m as usize, 0);
-        let mut p = e.fx_params;
+        let mut p = e.params.fx_params;
         p.dist_mix = 0.7;
         p.dist_drive = 0.6;
         p.hyper_mix = 0.5;
@@ -892,9 +892,9 @@ mod tests {
         let mut e = eng();
         e.fx_slot_add(M_DELAY as usize, 0);
         e.fx_slot_duplicate(0, 0);
-        e.mod_slots[0].dest = 286;
+        e.params.mod_slots[0].dest = 286;
         assert!(!e.fx_slot_focus(0, 1));
-        e.mod_slots[0].dest = 0;
+        e.params.mod_slots[0].dest = 0;
         assert!(e.fx_slot_focus(0, 1));
     }
 
@@ -923,8 +923,8 @@ mod tests {
         ra.slots.reset();
         rb.slots.reset();
         assert_eq!(
-            render_rack(&mut ra, &e.fx_params, 6000),
-            render_rack(&mut rb, &f.fx_params, 6000)
+            render_rack(&mut ra, &e.params.fx_params, 6000),
+            render_rack(&mut rb, &f.params.fx_params, 6000)
         );
         let mut g = eng();
         g.fx_slot_add(M_EQ as usize, 0);

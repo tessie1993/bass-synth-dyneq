@@ -269,7 +269,7 @@ impl OscDisplay {
     /// The wavetable display of oscillator `osc` in its view (`wt`) for a `w` x `h` canvas into `out`
     /// (`ITEM_FLOATS` per item); returns the item count. Empty outside the Wavetable mode.
     pub fn wt_view(&self, e: &BassSynthEngine, osc: usize, w: f32, h: f32, out: &mut [f32]) -> usize {
-        let Some(p) = e.osc_params.get(osc) else {
+        let Some(p) = e.params.osc_params.get(osc) else {
             return 0;
         };
         if p.mode != OscMode::Wavetable || !(w >= 1.0 && h >= 1.0) {
@@ -325,7 +325,7 @@ impl OscDisplay {
     /// The display of oscillator `osc` for a `w` x `h` canvas into `out` (`ITEM_FLOATS` per item); returns the
     /// item count. Empty outside the Sample, Granular and Spectral modes.
     pub fn view(&mut self, e: &BassSynthEngine, osc: usize, w: f32, h: f32, out: &mut [f32]) -> usize {
-        let Some(p) = e.osc_params.get(osc).copied() else {
+        let Some(p) = e.params.osc_params.get(osc).copied() else {
             return 0;
         };
         if !sample_based(p.mode) {
@@ -445,7 +445,7 @@ impl OscDisplay {
         size: (f32, f32),
         edits: &mut Vec<(u32, f32)>,
     ) -> Gesture {
-        let Some(p) = e.osc_params.get(osc).copied() else {
+        let Some(p) = e.params.osc_params.get(osc).copied() else {
             return Gesture::None;
         };
         let u = (xy.0 / size.0.max(1.0)).clamp(0.0, 1.0);
@@ -1198,7 +1198,7 @@ mod tests {
     #[test]
     fn frame_spectrum_reads_each_frames_harmonics() {
         let e = harmonic_engine();
-        let bank = e.osc_params[0].bank;
+        let bank = e.params.osc_params[0].bank;
         for f in 0..3 {
             let mut a = vec![0.0; SPEC_HARMONICS];
             frame_spectrum(&e, bank, f, &mut a);

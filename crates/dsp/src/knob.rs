@@ -186,6 +186,96 @@ pub fn wheel_thumb(spring: bool, v: f32) -> f32 {
     }
 }
 
+/// The keyboard wheels.
+pub const WHEEL_PITCH: u32 = 0;
+pub const WHEEL_MOD: u32 = 1;
+/// The params the wheels set: the pitch wheel (-1..1) and the mod wheel.
+pub const PITCH_WHEEL_PARAM: u32 = 1512;
+pub const MOD_WHEEL_PARAM: u32 = crate::params::MOD_WHEEL;
+
+/// The param and value a pointer on wheel `wheel` gives: at `y` px on its track (top `top`, `height` px tall), or
+/// on `release` the pitch wheel's spring back to 0 (the mod wheel stays). None for an unknown wheel or a release
+/// that sets nothing.
+pub fn wheel_gesture(wheel: u32, release: bool, y: f32, top: f32, height: f32) -> Option<(u32, f32)> {
+    let spring = match wheel {
+        WHEEL_PITCH => true,
+        WHEEL_MOD => false,
+        _ => return None,
+    };
+    let id = if spring { PITCH_WHEEL_PARAM } else { MOD_WHEEL_PARAM };
+    match (release, spring) {
+        (true, true) => Some((id, 0.0)),
+        (true, false) => None,
+        _ => Some((id, wheel_value(spring, y, top, height))),
+    }
+}
+
+/// Where the thumb of wheel `wheel` sits at `v` (`wheel_thumb`).
+pub fn wheel_thumb_of(wheel: u32, v: f32) -> f32 {
+    wheel_thumb(wheel == WHEEL_PITCH, v)
+}
+
+/// Knob gestures the engine runs (`BassSynthEngine::knob_gesture`).
+pub const GESTURE_PRESS: u32 = 0;
+pub const GESTURE_DRAG: u32 = 1;
+pub const GESTURE_RELEASE: u32 = 2;
+pub const GESTURE_WHEEL: u32 = 3;
+pub const GESTURE_KEY: u32 = 4;
+pub const GESTURE_NAMES: [&str; 5] = ["PRESS", "DRAG", "RELEASE", "WHEEL", "KEY"];
+
+/// Knob targets beyond a param id: an envelope panel knob (`env` << 4 | field), an LFO's synced RATE knob (lfo).
+const TARGET_KIND: u32 = 0xF000_0000;
+const TARGET_ENV: u32 = 0x1000_0000;
+const TARGET_LFO_RATE: u32 = 0x2000_0000;
+/// The LFO's sync division param field, and its TRIP / DOT aux param.
+pub const LFO_SYNC_DIV: u32 = 5;
+const LFO_AUX_BASE: u32 = 1700;
+const LFO_AUX_STRIDE: u32 = 8;
+const LFO_AUX_TRIP_DOT: u32 = 3;
+
+/// The TRIP / DOT param of LFO `lfo`.
+pub fn lfo_trip_dot_param(lfo: usize) -> u32 {
+    LFO_AUX_BASE + LFO_AUX_STRIDE * lfo as u32 + LFO_AUX_TRIP_DOT
+}
+
+/// What a knob turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Param(u32),
+    /// ENV `env`'s panel knob `field`, a 0..1 position (`envelope::knob_pos`).
+    Env(usize, u32),
+    /// LFO `lfo`'s synced RATE knob, a 0..1 position through its rate menu.
+    LfoRate(usize),
+}
+
+impl Target {
+    /// The knob target `code` names (a param id, `target_env` or `target_lfo_rate`); None when out of range.
+    pub fn of(code: u32) -> Option<Target> {
+        match code & TARGET_KIND {
+            0 => Some(Target::Param(code)),
+            TARGET_ENV => {
+                let (e, f) = (((code >> 4) & 0xF) as usize, code & 0xF);
+                (e < crate::modulation::NUM_ENVS && f < crate::envelope::KNOB_FIELDS).then_some(Target::Env(e, f))
+            }
+            TARGET_LFO_RATE => {
+                let l = (code & 0xFFFF) as usize;
+                (l < crate::modulation::NUM_LFOS).then_some(Target::LfoRate(l))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Knob target of ENV `env`'s panel knob `field`.
+pub fn target_env(env: u32, field: u32) -> u32 {
+    TARGET_ENV | (env.min(15) << 4) | field.min(15)
+}
+
+/// Knob target of LFO `lfo`'s synced RATE knob.
+pub fn target_lfo_rate(lfo: u32) -> u32 {
+    TARGET_LFO_RATE | lfo.min(0xFFFF)
+}
+
 fn polar(radius: f64, deg: f64) -> (f64, f64) {
     let rad = (deg * core::f64::consts::PI) / 180.0;
     (CENTRE + radius * rad.cos(), CENTRE + radius * rad.sin())
@@ -526,6 +616,36 @@ impl Knob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_gestures_give_their_param_and_the_pitch_wheel_springs_back() {
+        assert_eq!(
+            wheel_gesture(WHEEL_MOD, false, 6.0, 0.0, 112.0),
+            Some((MOD_WHEEL_PARAM, 1.0))
+        );
+        assert_eq!(
+            wheel_gesture(WHEEL_PITCH, false, 106.0, 0.0, 112.0),
+            Some((PITCH_WHEEL_PARAM, -1.0))
+        );
+        assert_eq!(
+            wheel_gesture(WHEEL_PITCH, true, 6.0, 0.0, 112.0),
+            Some((PITCH_WHEEL_PARAM, 0.0))
+        );
+        assert_eq!(wheel_gesture(WHEEL_MOD, true, 6.0, 0.0, 112.0), None);
+        assert_eq!(wheel_gesture(7, false, 6.0, 0.0, 112.0), None);
+        assert_eq!(wheel_thumb_of(WHEEL_PITCH, 0.0), 0.5);
+        assert_eq!(wheel_thumb_of(WHEEL_MOD, 0.0), 1.0);
+    }
+
+    #[test]
+    fn knob_targets_name_a_param_an_env_knob_or_an_lfo_rate() {
+        assert_eq!(Target::of(403), Some(Target::Param(403)));
+        assert_eq!(Target::of(target_env(2, 5)), Some(Target::Env(2, 5)));
+        assert_eq!(Target::of(target_lfo_rate(3)), Some(Target::LfoRate(3)));
+        assert_eq!(Target::of(target_lfo_rate(999)), None);
+        assert_eq!(Target::of(0x7000_0000), None);
+        assert_eq!(lfo_trip_dot_param(2), 1719);
+    }
 
     const NAN: f64 = f64::NAN;
 

@@ -9,7 +9,7 @@ use bass_synth_dsp::param_meta;
 
 fn env_params(host: &WasmHost, env: u32) -> Option<(usize, &EnvParams)> {
     let i = env as usize;
-    (i < NUM_ENVS).then(|| (i, &host.engine.env_params[i]))
+    (i < NUM_ENVS).then(|| (i, &host.engine.params.env_params[i]))
 }
 
 /// Param id a panel knob (0 ATK, 1 HOLD, 2 DEC, 3 SUS, 4 REL, 5 DELAY, 6 START, 7 END) writes; 0 if none.
@@ -60,8 +60,8 @@ pub unsafe extern "C" fn env_knob_readout(ptr: *mut WasmHost, env: u32, field: u
 pub unsafe extern "C" fn env_graph(ptr: *mut WasmHost, env: u32, beat_grid: u32, view_ms: f32) -> usize {
     let host = &mut *ptr;
     let i = (env as usize).min(NUM_ENVS - 1);
-    let p = host.engine.env_params[i];
-    let bpm = host.engine.bpm;
+    let p = host.engine.params.env_params[i];
+    let bpm = host.engine.params.bpm;
     envelope::graph(i, &p, bpm, beat_grid != 0, view_ms, &mut host.ext_pcm[..GRAPH_LEN])
 }
 
@@ -80,7 +80,7 @@ pub unsafe extern "C" fn env_curve_from_handle(ptr: *mut WasmHost, env: u32, sta
 pub unsafe extern "C" fn env_bpm_switch(ptr: *mut WasmHost, env: u32, on: u32) -> usize {
     let host = &mut *ptr;
     let Some((i, p)) = env_params(host, env) else { return 0 };
-    let pairs = p.bpm_switch(i, on != 0, host.engine.bpm);
+    let pairs = p.bpm_switch(i, on != 0, host.engine.params.bpm);
     for (k, &(id, v)) in pairs.iter().enumerate() {
         host.ext_pcm[2 * k] = id as f32;
         host.ext_pcm[2 * k + 1] = v;
@@ -103,7 +103,9 @@ pub extern "C" fn env_knob_mod_dest(env: u32, field: u32) -> u32 {
 pub unsafe extern "C" fn env_knob_mod_pos(ptr: *mut WasmHost, env: u32, field: u32, offset: f32) -> f32 {
     let host = &*ptr;
     match env_params(host, env) {
-        Some((i, p)) if field < envelope::KNOB_FIELDS => envelope::knob_mod_pos(i, p, field, offset, host.engine.bpm),
+        Some((i, p)) if field < envelope::KNOB_FIELDS => {
+            envelope::knob_mod_pos(i, p, field, offset, host.engine.params.bpm)
+        }
         _ => 0.0,
     }
 }
@@ -113,7 +115,7 @@ pub unsafe extern "C" fn env_knob_mod_pos(ptr: *mut WasmHost, env: u32, field: u
 pub unsafe extern "C" fn env_zoom(ptr: *mut WasmHost, env: u32, view_ms: f32, dy: f32) -> f32 {
     let host = &*ptr;
     match env_params(host, env) {
-        Some((_, p)) => envelope::zoom_view(p, host.engine.bpm, view_ms, dy),
+        Some((_, p)) => envelope::zoom_view(p, host.engine.params.bpm, view_ms, dy),
         None => 0.0,
     }
 }

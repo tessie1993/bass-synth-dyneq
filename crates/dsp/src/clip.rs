@@ -477,11 +477,55 @@ impl Default for Head {
     }
 }
 
+/// A clip's notes and macro lane points: the selected slot's are params (1940.., 7000.., 5400..), stored in
+/// `Params::clip_pattern`.
 #[derive(Clone, Copy, Debug)]
-pub struct Clip {
+pub struct ClipPattern {
     pub notes: [ClipNote; CLIP_NOTES],
     /// Macro lane breakpoints; the lead copy of the clip plays them.
     pub lanes: [LanePoint; LANE_POINTS],
+}
+
+impl Default for ClipPattern {
+    fn default() -> Self {
+        Self {
+            notes: [ClipNote::default(); CLIP_NOTES],
+            lanes: [LanePoint::default(); LANE_POINTS],
+        }
+    }
+}
+
+impl ClipPattern {
+    pub fn clear_notes(&mut self) {
+        self.notes = [ClipNote::default(); CLIP_NOTES];
+    }
+
+    pub fn clear_lanes(&mut self) {
+        self.lanes = [LanePoint::default(); LANE_POINTS];
+    }
+
+    /// Build notes from the old 16th-step format: note < 0 is a rest, velocity 0 ties the previous note.
+    pub fn set_from_steps(&mut self, steps: &[(i8, f32)]) {
+        self.clear_notes();
+        let mut slot = 0;
+        let mut i = 0;
+        while i < steps.len() && i < CLIP_MAX_SIXTEENTHS as usize && slot < CLIP_NOTES {
+            let (n, vel) = steps[i];
+            let mut j = i + 1;
+            if n >= 0 && vel > 0.0 {
+                while j < steps.len() && steps[j].0 >= 0 && steps[j].1 <= 0.0 {
+                    j += 1;
+                }
+                self.notes[slot] = ClipNote::at((i * 2) as u16, ((j - i) * 2) as u8, n as u8, vel);
+                slot += 1;
+            }
+            i = j;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Clip {
     /// Value each lane last sent, -1 before the first.
     lane_sent: [f32; LANE_MACROS],
     heads: [Head; CLIP_KEYS],
@@ -504,8 +548,6 @@ pub struct Clip {
 impl Default for Clip {
     fn default() -> Self {
         Self {
-            notes: [ClipNote::default(); CLIP_NOTES],
-            lanes: [LanePoint::default(); LANE_POINTS],
             lane_sent: [-1.0; LANE_MACROS],
             heads: [Head::default(); CLIP_KEYS],
             lead: 0,
@@ -551,46 +593,19 @@ impl Clip {
         self.n_keys = 0;
     }
 
-    pub fn clear_notes(&mut self) {
-        self.notes = [ClipNote::default(); CLIP_NOTES];
-    }
-
-    pub fn clear_lanes(&mut self) {
-        self.lanes = [LanePoint::default(); LANE_POINTS];
-    }
-
     /// Lane values at tick `t` that differ from what the lanes last sent.
-    fn send_lanes(&mut self, t: i32, out: &mut ClipOut) {
-        if !self.lanes.iter().any(|p| p.on) {
+    fn send_lanes(&mut self, pat: &ClipPattern, t: i32, out: &mut ClipOut) {
+        if !pat.lanes.iter().any(|p| p.on) {
             return;
         }
         for lane in 0..LANE_MACROS {
-            if let Some(v) = lane_value(&self.lanes, lane as u8, t as f32) {
+            if let Some(v) = lane_value(&pat.lanes, lane as u8, t as f32) {
                 if v != self.lane_sent[lane] {
                     self.lane_sent[lane] = v;
                     out.macro_mask |= 1u8 << lane;
                     out.macros[lane] = v;
                 }
             }
-        }
-    }
-
-    /// Build notes from the old 16th-step format: note < 0 is a rest, velocity 0 ties the previous note.
-    pub fn set_from_steps(&mut self, steps: &[(i8, f32)]) {
-        self.clear_notes();
-        let mut slot = 0;
-        let mut i = 0;
-        while i < steps.len() && i < CLIP_MAX_SIXTEENTHS as usize && slot < CLIP_NOTES {
-            let (n, vel) = steps[i];
-            let mut j = i + 1;
-            if n >= 0 && vel > 0.0 {
-                while j < steps.len() && steps[j].0 >= 0 && steps[j].1 <= 0.0 {
-                    j += 1;
-                }
-                self.notes[slot] = ClipNote::at((i * 2) as u16, ((j - i) * 2) as u8, n as u8, vel);
-                slot += 1;
-            }
-            i = j;
         }
     }
 
@@ -823,6 +838,7 @@ impl Clip {
     fn fire(
         &mut self,
         p: &ClipParams,
+        pat: &ClipPattern,
         h: usize,
         tick: i32,
         len_t: i32,
@@ -833,7 +849,7 @@ impl Clip {
         let (key_trans, key_vel) = (self.heads[h].trans, self.heads[h].vel);
         let keyed = p.kb_span == SPAN_MONO || p.kb_span == SPAN_POLY;
         for i in 0..CLIP_NOTES {
-            let n = self.notes[i];
+            let n = pat.notes[i];
             if n.len == 0 || n.start as i32 != tick || n.start as i32 >= len_t {
                 continue;
             }
@@ -869,7 +885,16 @@ impl Clip {
     }
 
     /// Advance one sample.
-    pub fn tick(&mut self, p: &ClipParams, bpm: f32, sr: f32, song_beats: f64, rng: &mut Rng, out: &mut ClipOut) {
+    pub fn tick(
+        &mut self,
+        p: &ClipParams,
+        pat: &ClipPattern,
+        bpm: f32,
+        sr: f32,
+        song_beats: f64,
+        rng: &mut Rng,
+        out: &mut ClipOut,
+    ) {
         out.n_off = 0;
         out.n_on = 0;
         out.macro_mask = 0;
@@ -956,9 +981,9 @@ impl Clip {
                 let tick_len = base * (w(t + 1) - w(t)) as f32;
                 if p.mode == MODE_STATIC {
                     if self.heads[h].ph.played_ticks == 0 {
-                        self.fire(p, h, 0, len_t, base, true, out);
+                        self.fire(p, pat, h, 0, len_t, base, true, out);
                         if h == self.lead {
-                            self.send_lanes(0, out);
+                            self.send_lanes(pat, 0, out);
                         }
                         self.heads[h].ph.played_ticks = 1;
                     }
@@ -969,9 +994,9 @@ impl Clip {
                 } else {
                     if h == self.lead {
                         self.position = t as f32;
-                        self.send_lanes(t, out);
+                        self.send_lanes(pat, t, out);
                     }
-                    self.fire(p, h, t, len_t, base, false, out);
+                    self.fire(p, pat, h, t, len_t, base, false, out);
                     self.heads[h].frac += tick_len;
                     if !self.heads[h].ph.advance(p.mode, &grid, rng) {
                         // a one-shot that ended with a quantised relaunch queued waits for its grid line
@@ -998,15 +1023,43 @@ mod tests {
     const SR: f32 = 48_000.0;
     const TICK: usize = 3000; // 1/32 at 120 bpm
 
-    fn clip(notes: &[(u8, u8, u8)]) -> Clip {
-        let mut c = Clip::default();
-        for (i, &(start, len, pitch)) in notes.iter().enumerate() {
-            c.notes[i] = ClipNote::new(start, len, pitch, 1.0);
-        }
-        c
+    /// A clip player with the pattern it plays.
+    struct Pc {
+        c: Clip,
+        pat: ClipPattern,
     }
 
-    fn run(c: &mut Clip, p: &ClipParams, samples: usize) -> (Vec<(usize, u8)>, Vec<(usize, u8)>) {
+    impl core::ops::Deref for Pc {
+        type Target = Clip;
+        fn deref(&self) -> &Clip {
+            &self.c
+        }
+    }
+
+    impl core::ops::DerefMut for Pc {
+        fn deref_mut(&mut self) -> &mut Clip {
+            &mut self.c
+        }
+    }
+
+    impl Pc {
+        fn tick(&mut self, p: &ClipParams, bpm: f32, sr: f32, beats: f64, rng: &mut Rng, out: &mut ClipOut) {
+            self.c.tick(p, &self.pat, bpm, sr, beats, rng, out);
+        }
+    }
+
+    fn clip(notes: &[(u8, u8, u8)]) -> Pc {
+        let mut pat = ClipPattern::default();
+        for (i, &(start, len, pitch)) in notes.iter().enumerate() {
+            pat.notes[i] = ClipNote::new(start, len, pitch, 1.0);
+        }
+        Pc {
+            c: Clip::default(),
+            pat,
+        }
+    }
+
+    fn run(c: &mut Pc, p: &ClipParams, samples: usize) -> (Vec<(usize, u8)>, Vec<(usize, u8)>) {
         let mut rng = Rng::new(3);
         let mut out = ClipOut::default();
         let (mut ons, mut offs) = (Vec::new(), Vec::new());
@@ -1354,7 +1407,7 @@ mod tests {
 
     #[test]
     fn old_step_clips_become_notes_with_ties() {
-        let mut c = Clip::default();
+        let mut c = ClipPattern::default();
         c.set_from_steps(&[
             (26, 1.0),
             (26, 0.0),

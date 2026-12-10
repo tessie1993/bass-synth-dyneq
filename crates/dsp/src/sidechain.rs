@@ -461,7 +461,7 @@ impl ScUnit {
 
 /// Everything the rack and the EQ need from the sidechain, owned by `FxRack`.
 pub struct RackSc {
-    pub base: [f32; SC_LEN],
+    /// The params this block runs on: the stored values (`Params::sc`) with the matrix offsets.
     pub live: [f32; SC_LEN],
     pub units: [ScUnit; SC_MODULES],
     /// Audio taps indexed by source id (2..=12), written every sample by the engine.
@@ -489,15 +489,36 @@ impl Default for RackSc {
     }
 }
 
+/// Every sidechain param at its default.
+pub fn sc_defaults() -> [f32; SC_LEN] {
+    let mut base = [0.0; SC_LEN];
+    for (b, d) in base.iter_mut().zip(SC_DEFS.iter()) {
+        *b = d.2;
+    }
+    base
+}
+
+/// Stores sidechain param `id` at `v` in `base` (clamped; whole numbers for selectors); false for another id.
+pub fn sc_store(base: &mut [f32; SC_LEN], id: u32, v: f32) -> bool {
+    let i = id.wrapping_sub(SC_ID_BASE) as usize;
+    if i >= SC_LEN {
+        return false;
+    }
+    let (min, max, _) = SC_DEFS[i];
+    let v = v.clamp(min, max);
+    base[i] = if mod_range(id).is_none() { v.round() } else { v };
+    true
+}
+
+/// Sidechain param `id` in `base`.
+pub fn sc_value(base: &[f32; SC_LEN], id: u32) -> f32 {
+    base.get(id.wrapping_sub(SC_ID_BASE) as usize).copied().unwrap_or(0.0)
+}
+
 impl RackSc {
     pub fn new() -> Self {
-        let mut base = [0.0; SC_LEN];
-        for (b, d) in base.iter_mut().zip(SC_DEFS.iter()) {
-            *b = d.2;
-        }
         Self {
-            base,
-            live: base,
+            live: sc_defaults(),
             units: [ScUnit::default(); SC_MODULES],
             taps: [[0.0; 2]; NUM_TAPS],
             mod_vals: [0.0; NUM_MOD_SOURCES],
@@ -522,34 +543,9 @@ impl RackSc {
         self.mb_duck = [1.0; 3];
     }
 
-    pub fn set(&mut self, id: u32, v: f32) {
-        let i = (id - SC_ID_BASE) as usize;
-        if i < SC_LEN {
-            let (min, max, _) = SC_DEFS[i];
-            let mut v = v.clamp(min, max);
-            if mod_range(id).is_none() {
-                v = v.round();
-            }
-            self.base[i] = v;
-            self.live[i] = v;
-            self.refresh();
-        }
-    }
-
-    pub fn get(&self, id: u32) -> f32 {
-        let i = (id - SC_ID_BASE) as usize;
-        if i < SC_LEN {
-            self.base[i]
-        } else {
-            0.0
-        }
-    }
-
-    pub fn reset_params(&mut self) {
-        for (b, d) in self.base.iter_mut().zip(SC_DEFS.iter()) {
-            *b = d.2;
-        }
-        self.live = self.base;
+    /// Runs on the stored values `base` from now on.
+    pub fn load(&mut self, base: &[f32; SC_LEN]) {
+        self.live = *base;
         self.refresh();
     }
 
@@ -562,9 +558,9 @@ impl RackSc {
 
     /// Matrix offset for one sidechain param (`off` 1.0 = full range, log for times and filters).
     #[inline(always)]
-    pub fn apply_mod(&mut self, id: u32, min: f32, max: f32, log: bool, off: f32) {
+    pub fn apply_mod(&mut self, stored: &[f32; SC_LEN], id: u32, min: f32, max: f32, log: bool, off: f32) {
         let i = (id - SC_ID_BASE) as usize;
-        let base = self.base[i];
+        let base = stored[i];
         self.live[i] = if log {
             let r = (max / min).ln();
             let t = ((base.max(min) / min).ln() / r + off).clamp(0.0, 1.0);
@@ -664,10 +660,10 @@ impl crate::BassSynthEngine {
         let sc = &mut self.fx.sc;
         let modded = dests.iter().any(|(id, _)| (SC_ID_BASE..=SC_ID_END).contains(id));
         if modded || sc.modded {
-            sc.live = sc.base;
+            sc.live = self.params.sc;
         }
         sc.modded = modded;
-        sc.bpm = self.bpm;
+        sc.bpm = self.params.bpm;
         let mut m = sc.mod_mask;
         while m != 0 {
             let i = m.trailing_zeros();

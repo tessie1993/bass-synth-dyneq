@@ -206,7 +206,7 @@ impl BassSynthEngine {
 
     /// Slots of `bus` in processing order (primaries switched on in it, then copies where they run).
     pub fn fx_slots(&self, bus: u8) -> Vec<SlotRef> {
-        self.fx.slots.bus_list(&self.fx_params, bus)
+        self.fx.slots.bus_list(&self.params.fx_params, bus)
     }
 
     /// Slot `index` of `bus` for the shell: module kind, + `SLOT_COPY` for a copy, + `SLOT_BYPASSED`; -1 past the end.
@@ -218,7 +218,7 @@ impl BassSynthEngine {
         if matches!(s, SlotRef::Copy(_)) {
             code += SLOT_COPY;
         }
-        if self.fx.slots.bypassed(&self.fx_params, s) {
+        if self.fx.slots.bypassed(&self.params.fx_params, s) {
             code += SLOT_BYPASSED;
         }
         code
@@ -227,7 +227,7 @@ impl BassSynthEngine {
     /// Writes the rack params where `p` differs from the current ones.
     fn fx_write_rack(&mut self, p: &FxParams) {
         for id in FX_PARAM_RANGES.iter().flat_map(|&(a, b)| a..=b) {
-            if let (Some(v), Some(was)) = (p.get_id(id), self.fx_params.get_id(id)) {
+            if let (Some(v), Some(was)) = (p.get_id(id), self.params.fx_params.get_id(id)) {
                 if v.to_bits() != was.to_bits() {
                     self.set_param(id, v);
                 }
@@ -245,7 +245,7 @@ impl BassSynthEngine {
             return true;
         }
         let sr = self.sample_rate;
-        self.fx.slots.add_copy(&self.fx_params, kind as u8, bus, sr)
+        self.fx.slots.add_copy(&self.params.fx_params, kind as u8, bus, sr)
     }
 
     /// Whether the add menu offers `kind` (a second one is a copy, which every kind but the convolver allows).
@@ -263,7 +263,7 @@ impl BassSynthEngine {
                 true
             }
             Some(_) => {
-                let p = self.fx_params;
+                let p = self.params.fx_params;
                 self.fx.slots.remove_copy(&p, bus, index)
             }
             None => false,
@@ -271,7 +271,7 @@ impl BassSynthEngine {
     }
 
     pub fn fx_slot_move(&mut self, bus: u8, from: usize, to: usize) -> bool {
-        let mut p = self.fx_params;
+        let mut p = self.params.fx_params;
         let done = self.fx.slots.move_slot(&mut p, bus, from, to);
         self.fx_write_rack(&p);
         done
@@ -289,12 +289,12 @@ impl BassSynthEngine {
 
     /// A copy of slot `index` right after it, with its params but not its modulation.
     pub fn fx_slot_duplicate(&mut self, bus: u8, index: usize) -> bool {
-        let (p, sr) = (self.fx_params, self.sample_rate);
+        let (p, sr) = (self.params.fx_params, self.sample_rate);
         self.fx.slots.duplicate(&p, bus, index, sr)
     }
 
     pub fn fx_slot_set_bus(&mut self, bus: u8, index: usize, to: u8) -> bool {
-        let mut p = self.fx_params;
+        let mut p = self.params.fx_params;
         let done = self.fx.slots.set_bus(&mut p, bus, index, to);
         self.fx_write_rack(&p);
         done
@@ -309,7 +309,7 @@ impl BassSynthEngine {
                 true
             }
             Some(_) => {
-                let p = self.fx_params;
+                let p = self.params.fx_params;
                 self.fx.slots.toggle_copy_bypass(&p, bus, index)
             }
             None => false,
@@ -330,6 +330,7 @@ impl BassSynthEngine {
         let on = crate::factory_fx::FX_ON_IDS[kind as usize];
         self.fx.sc.active & (1 << kind) != 0
             || self
+                .params
                 .mod_slots
                 .iter()
                 .any(|s| s.dest != 0 && (s.dest == on || kind_ids(kind).any(|id| id == s.dest)))
@@ -344,7 +345,7 @@ impl BassSynthEngine {
         if self.fx_kind_modulated(self.fx.slots.copies[c as usize].kind) {
             return false;
         }
-        let mut p = self.fx_params;
+        let mut p = self.params.fx_params;
         let done = self.fx.slot_focus(&mut p, bus, index);
         self.fx_write_rack(&p);
         self.snap_knobs();

@@ -13,7 +13,7 @@ const MS: usize = 48;
 fn eng() -> BassSynthEngine {
     let mut e = BassSynthEngine::new(SR);
     e.init_patch();
-    e.mono_mode = false;
+    e.params.mono_mode = false;
     e.set_param(1, 120.0);
     e
 }
@@ -152,7 +152,7 @@ fn hz_times_ten_reaches_1000_hz_and_the_reference_taper_matches() {
     let mut e = eng();
     e.set_param(1790, 7.0);
     assert_eq!(e.get_param(1790), 7.0);
-    assert_eq!(e.lfo_params[0].hz_scale(), 10.0);
+    assert_eq!(e.params.lfo_params[0].hz_scale(), 10.0);
 
     assert_eq!(
         (ref_rate_hz(1.0, false), ref_rate_hz(1.0, true), ref_rate_hz(0.5, false)),
@@ -222,8 +222,8 @@ fn bpm_switch_picks_the_nearest_division_at_the_tempo() {
         e.set_param(lfo_param_id(0, 3), hz);
         e.set_param(1790, opts);
         assert_eq!(e.lfo_edit(0, LfoEditOp::SetSync, [1.0, 0.0, 0.0, 0.0, 0.0]), 1);
-        assert!(e.lfo_params[0].bpm_sync);
-        (e.lfo_params[0].sync_div, e.lfo_params[0].trip_dot)
+        assert!(e.params.lfo_params[0].bpm_sync);
+        (e.params.lfo_params[0].sync_div, e.params.lfo_params[0].trip_dot)
     };
     assert_eq!(set(&mut e, 1.9, 0.0), (4, 0), "120 BPM, 1.9 Hz: a beat");
     assert_eq!(
@@ -237,7 +237,7 @@ fn bpm_switch_picks_the_nearest_division_at_the_tempo() {
     assert_eq!(set(&mut e, 0.375, 0.0), (2, 0), "90 BPM, 0.375 Hz: a bar");
     assert_eq!(e.lfo_edit(0, LfoEditOp::SetSync, [0.0; 5]), 1);
     assert!(
-        !e.lfo_params[0].bpm_sync && (e.lfo_params[0].rate_hz - 0.375).abs() < 1e-4,
+        !e.params.lfo_params[0].bpm_sync && (e.params.lfo_params[0].rate_hz - 0.375).abs() < 1e-4,
         "back to Hz at the synced rate"
     );
 }
@@ -469,27 +469,27 @@ fn envelope_loopback_works_with_every_direction() {
 fn global_lfo_scale_speeds_up_every_lfo() {
     let mut e = eng();
     e.set_param(3710, 2.0);
-    assert!(e.lfo_params.iter().all(|p| p.rate_scale == 2.0) && e.get_param(3710) == 2.0);
+    assert!(e.params.lfo_params.iter().all(|p| p.rate_scale == 2.0) && e.get_param(3710) == 2.0);
     e.set_param(lfo_param_id(3, 4), 0.0);
     e.set_param(lfo_param_id(3, 3), 1.0);
-    assert_eq!(LfoState::effective_rate_hz(&e.lfo_params[3], 120.0), 2.0);
+    assert_eq!(LfoState::effective_rate_hz(&e.params.lfo_params[3], 120.0), 2.0);
     e.set_param(lfo_param_id(3, 4), 1.0);
     e.set_param(lfo_param_id(3, 5), 4.0);
     assert_eq!(
-        LfoState::effective_rate_hz(&e.lfo_params[3], 120.0),
+        LfoState::effective_rate_hz(&e.params.lfo_params[3], 120.0),
         4.0,
         "a beat at 120 BPM, twice as fast"
     );
     e.set_param(lfo_param_id(3, 4), 0.0);
     e.lfo_edit(3, LfoEditOp::SetSync, [1.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(
-        (e.lfo_params[3].sync_div, e.lfo_params[3].trip_dot),
+        (e.params.lfo_params[3].sync_div, e.params.lfo_params[3].trip_dot),
         (3, 0),
         "1 Hz knob: 1/2 note before scaling"
     );
     let mut b = BassSynthEngine::new(SR);
     assert!(b.import_patch(&e.export_patch()));
-    assert_eq!(b.lfo_params[9].rate_scale, 2.0);
+    assert_eq!(b.params.lfo_params[9].rate_scale, 2.0);
     e.set_param(3710, 100.0);
     assert_eq!(e.get_param(3710), 8.0);
 }
@@ -748,12 +748,12 @@ fn hz_knob_is_100_times_knob_to_the_fourth_and_old_rates_move_to_x10() {
         let mut b = eng();
         assert!(b.import_patch(&t));
         (
-            b.lfo_params[0].rate_hz,
-            b.lfo_params[0].rate_opts & 4,
+            b.params.lfo_params[0].rate_hz,
+            b.params.lfo_params[0].rate_opts & 4,
             LfoState::effective_rate_hz(
                 &LfoParams {
                     bpm_sync: false,
-                    ..b.lfo_params[0]
+                    ..b.params.lfo_params[0]
                 },
                 120.0,
             ),
@@ -850,7 +850,7 @@ fn delay_and_rise_are_note_values_with_bpm_and_old_patches_keep_ms() {
     lfo(&mut e, 0, 0.0, 1.0, 2.0, 0.0);
     e.set_param(lfo_param_id(0, 9), 500.0);
     e.lfo_edit(0, LfoEditOp::SetSync, [1.0, 0.0, 0.0, 0.0, 0.0]);
-    let p = e.lfo_params[0];
+    let p = e.params.lfo_params[0];
     assert!(p.timing_sync && p.rise_div > 0);
     assert_eq!(e.get_param(3721), p.rise_div as f32);
     assert!(
@@ -859,7 +859,7 @@ fn delay_and_rise_are_note_values_with_bpm_and_old_patches_keep_ms() {
     );
     assert!((p.timing_secs(60.0, None).1 - 1.0).abs() < 1e-6, "a 1/4 at 60 BPM");
     e.lfo_edit(0, LfoEditOp::SetSync, [0.0, 0.0, 0.0, 0.0, 0.0]);
-    assert_eq!(e.lfo_params[0].rise_ms, 500.0, "back to ms");
+    assert_eq!(e.params.lfo_params[0].rise_ms, 500.0, "back to ms");
     // A patch saved before the note values (no 3720.. lines) keeps its ms with BPM on
     e.set_param(lfo_param_id(0, 4), 1.0);
     let old: String = e
@@ -870,9 +870,9 @@ fn delay_and_rise_are_note_values_with_bpm_and_old_patches_keep_ms() {
         .collect();
     let mut b = eng();
     assert!(b.import_patch(&old));
-    assert!(b.lfo_params[0].bpm_sync && !b.lfo_params[0].timing_sync);
-    assert_eq!(b.lfo_params[0].timing_secs(60.0, None).1, 0.5);
-    assert!(eng().lfo_params[0].timing_sync, "new patches use note values");
+    assert!(b.params.lfo_params[0].bpm_sync && !b.params.lfo_params[0].timing_sync);
+    assert_eq!(b.params.lfo_params[0].timing_secs(60.0, None).1, 0.5);
+    assert!(eng().params.lfo_params[0].timing_sync, "new patches use note values");
 }
 
 #[test]
@@ -893,9 +893,9 @@ fn relative_drag_falls_off_linearly_to_half_at_the_farthest_point() {
     for (i, mode) in [(1.0, 0.0), (2.0, 2.0), (3.0, 2.0)] {
         e.lfo_edit(0, LfoEditOp::Select, [i, mode, 0.0, 0.0, 0.0]);
     }
-    let mut plain = e.lfo_params[0];
+    let mut plain = e.params.lfo_params[0];
     e.lfo_edit(0, LfoEditOp::MovePoint, [1.0, 0.25, 0.9, 0.0, 1.0]);
-    let y = e.lfo_params[0].graph.y;
+    let y = e.params.lfo_params[0].graph.y;
     let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
     assert!(
         close(y[1], 0.9) && close(y[2], 0.8) && close(y[3], 0.7) && y[4] == 0.5,
@@ -979,9 +979,9 @@ fn rate_options_bus_ids_and_extras_come_from_the_engine() {
         BassSynthEngine::lfo_bus_of_param(3, BassSynthEngine::lfo_bus_param(2, 5)),
         0
     );
-    assert!(!crate::lfo_edit::extras_active(&e.lfo_params[2]));
+    assert!(!crate::lfo_edit::extras_active(&e.params.lfo_params[2]));
     e.set_param(1362 + 8, 4.0);
-    assert!(crate::lfo_edit::extras_active(&e.lfo_params[2]));
+    assert!(crate::lfo_edit::extras_active(&e.params.lfo_params[2]));
 }
 
 #[test]
@@ -998,7 +998,7 @@ fn swing_division_is_a_global_param() {
 
 /// Loop range of LFO `l`'s x after a few cycles in ENVELOPE mode at 1 Hz.
 fn loop_range(e: &BassSynthEngine, l: usize) -> (f32, f32) {
-    let p = e.lfo_params[l].clone();
+    let p = e.params.lfo_params[l].clone();
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
@@ -1014,9 +1014,9 @@ fn loop_range(e: &BassSynthEngine, l: usize) -> (f32, f32) {
 fn moving_the_loopback_point_moves_the_loop() {
     let mut e = eng();
     lfo(&mut e, 0, 0.0, 2.0, 1.0, 0.0);
-    e.lfo_params[0].graph =
+    e.params.lfo_params[0].graph =
         modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
-    e.lfo_params[0].graph_on = true;
+    e.params.lfo_params[0].graph_on = true;
     e.lfo_edit(0, LfoEditOp::Select, [2.0, 0.0, 0.0, 0.0, 0.0]);
     e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]);
     assert_eq!(e.get_param(3723), 3.0);
@@ -1031,29 +1031,29 @@ fn moving_the_loopback_point_moves_the_loop() {
 #[test]
 fn adding_and_removing_points_keeps_the_loopback_on_its_point() {
     let mut e = eng();
-    e.lfo_params[0].graph =
+    e.params.lfo_params[0].graph =
         modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
-    e.lfo_params[0].graph_on = true;
+    e.params.lfo_params[0].graph_on = true;
     e.set_param(3723, 3.0);
     assert_eq!(e.lfo_edit(0, LfoEditOp::AddPoint, [0.1, 0.5, 0.0, 0.0, 0.0]), 2);
     assert_eq!(
-        (e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()),
+        (e.params.lfo_params[0].loop_index(), e.params.lfo_params[0].loop_x()),
         (Some(3), Some(0.5))
     );
     e.lfo_edit(0, LfoEditOp::AddPoint, [0.8, 0.5, 0.0, 0.0, 0.0]);
     assert_eq!(
-        e.lfo_params[0].loop_index(),
+        e.params.lfo_params[0].loop_index(),
         Some(3),
         "a point after it leaves the index"
     );
     e.lfo_edit(0, LfoEditOp::RemovePoints, [1.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(
-        (e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()),
+        (e.params.lfo_params[0].loop_index(), e.params.lfo_params[0].loop_x()),
         (Some(2), Some(0.5))
     );
     e.lfo_edit(0, LfoEditOp::RemovePoints, [2.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(
-        e.lfo_params[0].loop_x(),
+        e.params.lfo_params[0].loop_x(),
         None,
         "removing the loopback point removes the loop"
     );
@@ -1062,9 +1062,9 @@ fn adding_and_removing_points_keeps_the_loopback_on_its_point() {
 #[test]
 fn old_loopback_x_lands_on_the_nearest_point() {
     let mut e = eng();
-    e.lfo_params[1].graph =
+    e.params.lfo_params[1].graph =
         modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.3, 1.0, 0.0), (0.6, 0.3, 0.0), (1.0, 0.6, 0.0)]);
-    e.lfo_params[1].graph_on = true;
+    e.params.lfo_params[1].graph_on = true;
     e.set_param(3723 + 4, 2.0);
     let text = e.export_patch();
     let old: String = text
@@ -1080,9 +1080,13 @@ fn old_loopback_x_lands_on_the_nearest_point() {
         .collect();
     let mut b = BassSynthEngine::new(SR);
     assert!(b.import_patch(&old));
-    assert_eq!(b.lfo_params[1].loop_x(), Some(0.6), "x 0.55 lands on the point at 0.6");
+    assert_eq!(
+        b.params.lfo_params[1].loop_x(),
+        Some(0.6),
+        "x 0.55 lands on the point at 0.6"
+    );
     assert!(b.import_patch(&text));
-    assert_eq!(b.lfo_params[1].loop_x(), Some(0.3), "the stored point wins");
+    assert_eq!(b.params.lfo_params[1].loop_x(), Some(0.3), "the stored point wins");
     // a legacy shape becomes its graph so the loop has a point to sit on
     let legacy: String = old
         .lines()
@@ -1096,7 +1100,7 @@ fn old_loopback_x_lands_on_the_nearest_point() {
         .filter(|l| !l.starts_with("L1="))
         .collect();
     assert!(b.import_patch(&legacy));
-    assert!(b.lfo_params[1].graph_on && b.lfo_params[1].loop_x().is_some());
+    assert!(b.params.lfo_params[1].graph_on && b.params.lfo_params[1].loop_x().is_some());
 }
 
 #[test]

@@ -112,11 +112,11 @@ pub const STAGING_MAX: usize = 2 * 800_000;
 
 impl BassSynthEngine {
     fn conv_key(&self) -> Option<Key> {
-        let x = &self.fx_params.x2;
+        let x = &self.params.fx_params.x2;
         if x[X2_IN_CONV] < 0.5 {
             return None;
         }
-        let s = convolve::shape_of(&self.fx_params);
+        let s = convolve::shape_of(&self.params.fx_params);
         Some(Key {
             ir: x[X2_CONV + C_IR].round().to_bits(),
             shape: [
@@ -149,8 +149,8 @@ impl BassSynthEngine {
         };
         Some(ConvRequest {
             token,
-            source: IrSource::from_param(self.fx_params.x2[X2_CONV + C_IR]),
-            shape: convolve::shape_of(&self.fx_params),
+            source: IrSource::from_param(self.params.fx_params.x2[X2_CONV + C_IR]),
+            shape: convolve::shape_of(&self.params.fx_params),
             sample_rate: self.sample_rate,
         })
     }
@@ -214,7 +214,7 @@ impl BassSynthEngine {
         if t != token {
             return false;
         }
-        let shape = convolve::shape_of(&self.fx_params);
+        let shape = convolve::shape_of(&self.params.fx_params);
         let (k, rep) = convolve::kernel_from_pcm(chans, rate, self.sample_rate, &shape);
         self.conv.notice = None;
         self.conv_install(token, k, rep)
@@ -264,7 +264,7 @@ impl BassSynthEngine {
 
     /// Patch line for the imported impulse in use, if any.
     pub(crate) fn conv_patch_line(&self) -> Option<String> {
-        let id = self.fx_params.x2[X2_CONV + C_IR];
+        let id = self.params.fx_params.x2[X2_CONV + C_IR];
         let r = self.conv.reference.as_ref()?;
         (id >= convolve::USER_IR_BASE && r.id == id.round() as u32).then(|| format!("IR={}", r.to_text()))
     }
@@ -403,7 +403,7 @@ mod tests {
         }
         assert_eq!(other.get_param(ON), 0.0);
         assert_eq!(other.get_param(2050), 13.0, "the new order slot takes its default");
-        assert_eq!(other.fx_params.order[13], crate::fx::M_CONV);
+        assert_eq!(other.params.fx_params.order[13], crate::fx::M_CONV);
         assert_eq!(other.get_param(2000 + (X2_CONV + C_SIZE) as u32), 1.0);
         assert_eq!(other.get_param(2000 + (X2_CONV + C_DECAY) as u32), 1.0);
         assert_eq!(other.get_param(2000 + (X2_CONV + C_MIX) as u32), 0.5);

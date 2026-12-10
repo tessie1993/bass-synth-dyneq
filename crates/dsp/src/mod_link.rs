@@ -151,10 +151,10 @@ mod tests {
         let (src, link) = e.mod_macro_drop(2, RES).unwrap();
         assert_eq!(src, macro_source(2).unwrap());
         let Link::Made(s) = link else { panic!("{link:?}") };
-        assert_eq!(e.mod_slots[s].source, src);
-        assert_eq!(e.mod_slots[s].dest, RES);
-        assert_eq!(e.mod_slots[s].amount, DEFAULT_DEPTH);
-        assert!(!e.mod_slots[s].bipolar, "resonance is not centred: unipolar");
+        assert_eq!(e.params.mod_slots[s].source, src);
+        assert_eq!(e.params.mod_slots[s].dest, RES);
+        assert_eq!(e.params.mod_slots[s].amount, DEFAULT_DEPTH);
+        assert!(!e.params.mod_slots[s].bipolar, "resonance is not centred: unipolar");
         assert_eq!(link.code(), s as i32 + 1);
     }
 
@@ -162,18 +162,18 @@ mod tests {
     fn a_centred_control_dropped_on_a_macro_is_bipolar() {
         let mut e = eng();
         let (_, link) = e.mod_macro_drop(0, PAN).unwrap();
-        assert!(e.mod_slots[link.slot()].bipolar);
+        assert!(e.params.mod_slots[link.slot()].bipolar);
     }
 
     #[test]
     fn dropping_the_same_pair_again_keeps_the_row_and_its_depth() {
         let mut e = eng();
         let (_, first) = e.mod_macro_drop(1, RES).unwrap();
-        e.mod_slots[first.slot()].amount = -0.3;
+        e.params.mod_slots[first.slot()].amount = -0.3;
         let (_, again) = e.mod_macro_drop(1, RES).unwrap();
         assert_eq!(again, Link::Kept(first.slot()));
         assert_eq!(again.code(), 0);
-        assert_eq!(e.mod_slots[first.slot()].amount, -0.3);
+        assert_eq!(e.params.mod_slots[first.slot()].amount, -0.3);
     }
 
     #[test]

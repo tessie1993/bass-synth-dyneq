@@ -229,7 +229,7 @@ impl BassSynthEngine {
 
     /// Bakes each oscillator's remap curve into its params when the curve changed.
     pub(crate) fn sync_remap(&mut self) {
-        for (p, c) in self.osc_params.iter_mut().zip(&self.key_curves.remap) {
+        for (p, c) in self.params.osc_params.iter_mut().zip(&self.key_curves.remap) {
             if p.remap.src != *c {
                 p.remap = RemapShape::from_curve(c);
             }
@@ -238,7 +238,7 @@ impl BassSynthEngine {
 
     /// Curve editor target of oscillator `o`'s remap curve while its warp `slot` (0 or 1) is on Remap 1, 2 or 4.
     pub fn remap_target(&self, o: usize, slot: usize) -> Option<usize> {
-        let p = self.osc_params.get(o).filter(|_| o < REMAP_CURVES)?;
+        let p = self.params.osc_params.get(o).filter(|_| o < REMAP_CURVES)?;
         let mode = [p.warp1_mode, p.warp2_mode].get(slot).copied()?;
         mode.draws_remap().then_some(TARGET_REMAP_BASE + o)
     }
@@ -269,7 +269,7 @@ mod tests {
     /// Velocity into filter 1 cutoff through a matrix row, so the source's value is audible.
     fn velo_patch(e: &mut BassSynthEngine, src: crate::modulation::ModSource) {
         e.set_param(crate::param_ids::param::VELO_AMP, 0.0);
-        e.mod_slots[0] = crate::modulation::ModSlot::to(src, crate::param_ids::param::OSC_A_FINE, 0.5, false);
+        e.params.mod_slots[0] = crate::modulation::ModSlot::to(src, crate::param_ids::param::OSC_A_FINE, 0.5, false);
     }
 
     #[test]
@@ -434,7 +434,7 @@ mod tests {
         assert_ne!(e.key_curves.remap[1], default_remap_curve());
         assert_eq!(e.key_curves.remap[0], default_remap_curve());
         assert_eq!(
-            e.osc_params[1].remap.src, e.key_curves.remap[1],
+            e.params.osc_params[1].remap.src, e.key_curves.remap[1],
             "the drawn curve plays"
         );
     }

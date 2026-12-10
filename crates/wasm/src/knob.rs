@@ -1,42 +1,16 @@
-//! Rotary knobs and the keyboard wheels (`bass_synth_dsp::knob`).
+//! Rotary knobs and the keyboard wheels: a bridge to `bass_synth_dsp::knob` and the engine's knob gestures.
 //!
 //! The value of a knob lives only in the engine (the audio worklet's instance). The page keeps, per knob, the dial
-//! law and the pointer (tap, hold, drag start): `knob_press` / `knob_drag` say what a pointer event is, and the shell
-//! forwards it to `engine_knob`, which runs the knob law on the engine's own value and writes the param. The page
-//! draws `knob_view` at the value the engine reported.
+//! geometry and the pointer (tap, hold, drag start): `knob_press` / `knob_drag` say what a pointer event is, and the
+//! shell forwards it to `engine_knob` (`BassSynthEngine::knob_gesture`). The page draws `knob_view` at the value the
+//! engine reported.
 
 use crate::shell::{jstr, put_shell};
 use crate::WasmHost;
-use bass_synth_dsp::envelope;
-use bass_synth_dsp::knob::{self, key_dir, Dial, Knob, ModRange, Pointer, DOT_CANVAS_PX};
-use bass_synth_dsp::lfo_edit;
-use bass_synth_dsp::midi_map::MidiAction;
-use bass_synth_dsp::modulation::{lfo_param_id, NUM_ENVS, NUM_LFOS};
-use bass_synth_dsp::param_meta::{meta, ParamMeta};
+use bass_synth_dsp::knob::{self, key_dir, Dial, ModRange, Pointer, DOT_CANVAS_PX};
+pub use bass_synth_dsp::knob::{WHEEL_MOD, WHEEL_PITCH};
+use bass_synth_dsp::param_meta::meta;
 use std::cell::RefCell;
-
-/// `engine_knob` gestures.
-pub const GESTURE_PRESS: u32 = 0;
-pub const GESTURE_DRAG: u32 = 1;
-pub const GESTURE_RELEASE: u32 = 2;
-pub const GESTURE_WHEEL: u32 = 3;
-pub const GESTURE_KEY: u32 = 4;
-pub const GESTURE_NAMES: [&str; 5] = ["PRESS", "DRAG", "RELEASE", "WHEEL", "KEY"];
-
-/// Knob targets beyond a param id: an envelope panel knob (`env` << 4 | field), an LFO's synced RATE knob (lfo).
-const TARGET_KIND: u32 = 0xF000_0000;
-const TARGET_ENV: u32 = 0x1000_0000;
-const TARGET_LFO_RATE: u32 = 0x2000_0000;
-const LFO_SYNC_DIV: u32 = 5;
-const LFO_AUX_BASE: u32 = 1700;
-const LFO_AUX_STRIDE: u32 = 8;
-const LFO_AUX_TRIP_DOT: u32 = 3;
-const RATE_MENU_MAX: usize = 64;
-
-/// The keyboard wheels: `engine_wheel`'s `wheel`.
-pub const WHEEL_PITCH: u32 = 0;
-pub const WHEEL_MOD: u32 = 1;
-const PITCH_WHEEL_ID: u32 = 1512;
 
 thread_local! {
     static KNOBS: RefCell<Vec<Option<(Pointer, Dial, i32)>>> = const { RefCell::new(Vec::new()) };
@@ -227,80 +201,16 @@ pub extern "C" fn knob_view(h: u32, value: f64) -> usize {
 /// `engine_knob` target of ENV `env`'s panel knob `field` (as `env_knob_param`).
 #[no_mangle]
 pub extern "C" fn knob_target_env(env: u32, field: u32) -> u32 {
-    TARGET_ENV | (env.min(15) << 4) | field.min(15)
+    knob::target_env(env, field)
 }
 
 /// `engine_knob` target of LFO `lfo`'s synced RATE knob, which steps through `engine_lfo_rate_menu`.
 #[no_mangle]
 pub extern "C" fn knob_target_lfo_rate(lfo: u32) -> u32 {
-    TARGET_LFO_RATE | lfo.min(0xFFFF)
+    knob::target_lfo_rate(lfo)
 }
 
-fn rate_menu(host: &WasmHost, lfo: usize) -> Option<([(u8, u8); RATE_MENU_MAX], usize, usize)> {
-    let p = host.engine.lfo_params.get(lfo)?;
-    let mut menu = [(0u8, 0u8); RATE_MENU_MAX];
-    let (n, cur) = lfo_edit::rate_menu(p, &mut menu);
-    Some((menu, n, cur))
-}
-
-/// The knob law of `target` and the value the engine holds for it, in the knob's units (a param's value, or a
-/// 0..1 position).
-fn knob_now(host: &WasmHost, target: u32) -> Option<(Option<&'static ParamMeta>, f32)> {
-    match target & TARGET_KIND {
-        0 => meta(target).map(|m| (Some(m), host.engine.get_param(target))),
-        TARGET_ENV => {
-            let (e, f) = (((target >> 4) & 0xF) as usize, target & 0xF);
-            if e >= NUM_ENVS || f >= envelope::KNOB_FIELDS {
-                return None;
-            }
-            let p = &host.engine.env_params[e];
-            let v = host.engine.get_param(envelope::knob_param(e, p, f));
-            Some((None, envelope::knob_pos(e, p, f, v)))
-        }
-        TARGET_LFO_RATE => {
-            let l = (target & 0xFFFF) as usize;
-            let (_, n, cur) = rate_menu(host, l).filter(|_| l < NUM_LFOS)?;
-            Some((None, if n > 1 { cur as f32 / (n - 1) as f32 } else { 0.0 }))
-        }
-        _ => None,
-    }
-}
-
-/// Queues the value `v` (in the knob's units) of `target` for sample `at`.
-fn knob_write(host: &mut WasmHost, target: u32, v: f32, at: u64) {
-    let set = |host: &mut WasmHost, id: u32, value: f32| crate::schedule(host, at, MidiAction::Param { id, value });
-    match target & TARGET_KIND {
-        0 => set(host, target, v),
-        TARGET_ENV => {
-            let (e, f) = (((target >> 4) & 0xF) as usize, target & 0xF);
-            let p = host.engine.env_params[e];
-            set(host, envelope::knob_param(e, &p, f), envelope::knob_value(e, &p, f, v));
-        }
-        TARGET_LFO_RATE => {
-            let l = (target & 0xFFFF) as usize;
-            let Some((menu, n, _)) = rate_menu(host, l) else {
-                return;
-            };
-            if n == 0 {
-                return;
-            }
-            let i = knob::round_half_up(v.clamp(0.0, 1.0) as f64 * (n - 1) as f64) as usize;
-            let (div, td) = menu[i.min(n - 1)];
-            set(host, lfo_param_id(l, LFO_SYNC_DIV), div as f32);
-            set(
-                host,
-                LFO_AUX_BASE + LFO_AUX_STRIDE * l as u32 + LFO_AUX_TRIP_DOT,
-                td as f32,
-            );
-        }
-        _ => {}
-    }
-}
-
-/// A knob gesture on `target` (a param id, `knob_target_env` or `knob_target_lfo_rate`), run on the value the
-/// engine holds: PRESS (`x`, `y` px) starts a drag, DRAG moves it (`flags` as `KNOB_FLAG`), RELEASE ends it,
-/// WHEEL turns by `y` (deltaY), KEY steps by `x` (+1 / -1). The value it gives applies at the sample of page time
-/// `event_ms`. Returns 1 when it queued a value.
+/// A knob gesture at page time `event_ms` (`BassSynthEngine::knob_gesture`). Returns 1 when it queued a value.
 #[no_mangle]
 pub unsafe extern "C" fn engine_knob(
     ptr: *mut WasmHost,
@@ -311,66 +221,16 @@ pub unsafe extern "C" fn engine_knob(
     y: f64,
     event_ms: f64,
 ) -> u32 {
-    let host = &mut *ptr;
-    let at = host.knob_drags.iter().position(|(t, _)| *t == target);
-    let value = match gesture {
-        GESTURE_PRESS => {
-            let Some((m, cur)) = knob_now(host, target) else {
-                return 0;
-            };
-            let mut k = Knob::new(m, knob::shortest(cur), f64::NAN);
-            k.begin(x, y);
-            match at {
-                Some(i) => host.knob_drags[i].1 = k,
-                None => host.knob_drags.push((target, k)),
-            }
-            return 0;
-        }
-        GESTURE_DRAG => {
-            let Some(i) = at else { return 0 };
-            let k = &mut host.knob_drags[i].1;
-            if k.drag(flags, x, y) == knob::Move::None {
-                return 0;
-            }
-            k.value()
-        }
-        GESTURE_RELEASE => {
-            if let Some(i) = at {
-                host.knob_drags.swap_remove(i);
-            }
-            return 0;
-        }
-        GESTURE_WHEEL | GESTURE_KEY => {
-            let Some((m, cur)) = knob_now(host, target) else {
-                return 0;
-            };
-            let mut k = Knob::new(m, knob::shortest(cur), f64::NAN);
-            if gesture == GESTURE_WHEEL {
-                k.wheel(flags, y);
-            } else if x != 0.0 {
-                k.step(flags, x);
-            } else {
-                return 0;
-            }
-            k.value()
-        }
-        _ => return 0,
-    };
-    let at = crate::input_frame(host, event_ms);
-    knob_write(host, target, value as f32, at);
-    1
+    (*ptr).engine.knob_gesture(target, gesture, flags, x, y, event_ms) as u32
 }
 
-/// The value the engine holds for knob `target`, in the knob's units (for the env and LFO RATE knobs a 0..1
-/// position); 0 for an unknown target.
+/// The value the engine holds for knob `target`, in the knob's units (`BassSynthEngine::knob_value`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_knob_value(ptr: *const WasmHost, target: u32) -> f32 {
-    knob_now(&*ptr, target).map_or(0.0, |(_, v)| v)
+    (*ptr).engine.knob_value(target)
 }
 
-/// A pointer on a keyboard wheel at page time `event_ms`: at `y` px on its track (top `top`, `height` px tall);
-/// `release` 1 lets go, which springs the pitch wheel back to the middle. The engine sets the wheel's param from the
-/// pointer, at the event's sample.
+/// A pointer on a keyboard wheel at page time `event_ms` (`BassSynthEngine::wheel_input`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_wheel(
     ptr: *mut WasmHost,
@@ -381,26 +241,13 @@ pub unsafe extern "C" fn engine_wheel(
     height: f32,
     event_ms: f64,
 ) {
-    let host = &mut *ptr;
-    let spring = wheel == WHEEL_PITCH;
-    let id = if spring {
-        PITCH_WHEEL_ID
-    } else {
-        bass_synth_dsp::params::MOD_WHEEL
-    };
-    let value = match (release != 0, spring) {
-        (true, true) => 0.0,
-        (true, false) => return,
-        _ => knob::wheel_value(spring, y, top, height),
-    };
-    let at = crate::input_frame(host, event_ms);
-    crate::schedule(host, at, MidiAction::Param { id, value });
+    (*ptr).engine.wheel_input(wheel, release != 0, y, top, height, event_ms);
 }
 
 /// Where the thumb of wheel `wheel` sits at the reported value `v`: 0 at the top of its travel, 1 at the bottom.
 #[no_mangle]
 pub extern "C" fn wheel_thumb(wheel: u32, v: f32) -> f32 {
-    knob::wheel_thumb(wheel == WHEEL_PITCH, v)
+    knob::wheel_thumb_of(wheel, v)
 }
 
 #[cfg(test)]
@@ -408,6 +255,7 @@ mod tests {
     use super::*;
     use crate::shell::shell_text_ptr;
     use crate::{engine_create, engine_destroy, engine_get_param, engine_process, engine_set_param, WasmHost};
+    use bass_synth_dsp::knob::{GESTURE_DRAG, GESTURE_KEY, GESTURE_PRESS, GESTURE_RELEASE, GESTURE_WHEEL};
 
     fn view(h: u32, v: f64) -> String {
         let n = knob_view(h, v);
@@ -559,14 +407,17 @@ mod tests {
         unsafe {
             let e = engine_create(48_000.0);
             let t = knob_target_lfo_rate(0);
-            let host = &*e;
-            let (menu, n, _) = rate_menu(host, 0).unwrap();
+            let mut menu = [(0u8, 0u8); 64];
+            let (n, _) = bass_synth_dsp::lfo_edit::rate_menu(&(*e).engine.params.lfo_params[0], &mut menu);
             assert!(n > 2);
             knob_now(e, t, GESTURE_PRESS, 0, 0.0, 0.0);
             knob_now(e, t, GESTURE_DRAG, 0, 0.0, -1000.0);
             let (div, td) = menu[n - 1];
-            assert_eq!(engine_get_param(e, lfo_param_id(0, LFO_SYNC_DIV)), div as f32);
-            assert_eq!(engine_get_param(e, 1700 + LFO_AUX_TRIP_DOT), td as f32);
+            assert_eq!(
+                engine_get_param(e, bass_synth_dsp::modulation::lfo_param_id(0, knob::LFO_SYNC_DIV)),
+                div as f32
+            );
+            assert_eq!(engine_get_param(e, knob::lfo_trip_dot_param(0)), td as f32);
             assert_eq!(engine_knob_value(e, t), 1.0);
             knob_now(e, t, GESTURE_DRAG, 0, 0.0, 1000.0);
             assert_eq!(engine_knob_value(e, t), 0.0);
@@ -587,9 +438,13 @@ mod tests {
             wheel_now(e, WHEEL_MOD, 0, -40.0, 0.0, 112.0);
             assert_eq!(engine_get_param(e, 1800), 1.0);
             wheel_now(e, WHEEL_PITCH, 0, 106.0, 0.0, 112.0);
-            assert_eq!(engine_get_param(e, PITCH_WHEEL_ID), -1.0);
+            assert_eq!(engine_get_param(e, knob::PITCH_WHEEL_PARAM), -1.0);
             wheel_now(e, WHEEL_PITCH, 1, 0.0, 0.0, 0.0);
-            assert_eq!(engine_get_param(e, PITCH_WHEEL_ID), 0.0, "the pitch wheel springs back");
+            assert_eq!(
+                engine_get_param(e, knob::PITCH_WHEEL_PARAM),
+                0.0,
+                "the pitch wheel springs back"
+            );
             assert_eq!(wheel_thumb(WHEEL_MOD, 1.0), 0.0);
             assert_eq!(wheel_thumb(WHEEL_PITCH, 0.0), 0.5);
             engine_destroy(e);

@@ -387,12 +387,12 @@ mod tests {
         for i in 0..ARP_COUNT {
             let a = factory_arp(i).unwrap();
             let e = engine_with(i);
-            assert!(e.arp_params.enabled);
+            assert!(e.params.arp_params.enabled);
             for (id, v) in arp_pairs(&a.params) {
                 assert_eq!(e.get_param(id), v, "{}: param {id}", a.name);
             }
-            assert_eq!(e.arp_params.lane, a.params.lane);
-            let p = e.arp_params;
+            assert_eq!(e.params.arp_params.lane, a.params.lane);
+            let p = e.params.arp_params;
             let mut arp = arp::Arp::default();
             for n in [48, 51, 55] {
                 arp.key_down(n, 0.9, &p);
@@ -436,9 +436,9 @@ mod tests {
         let text = e.export_patch();
         let mut f = BassSynthEngine::new(48_000.0);
         assert!(f.import_patch(&text));
-        assert_eq!(f.arp_params.lane, factory_arp(42).unwrap().params.lane);
+        assert_eq!(f.params.arp_params.lane, factory_arp(42).unwrap().params.lane);
         let old: String = text.lines().filter(|l| !l.starts_with("35")).collect::<Vec<_>>().join("\n");
         assert!(f.import_patch(&old));
-        assert_eq!(f.arp_params.lane, ArpLane::default());
+        assert_eq!(f.params.arp_params.lane, ArpLane::default());
     }
 }

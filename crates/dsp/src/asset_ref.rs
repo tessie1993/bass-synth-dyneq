@@ -428,12 +428,12 @@ impl BassSynthEngine {
     /// wavetable slot when an oscillator in Wavetable mode reads its bank. A patch names only those.
     fn asset_in_use(&self, slot: &str, kind: AssetKind) -> bool {
         match kind {
-            AssetKind::Noise => self.noise_params.kind == crate::osc::NoiseType::Sample,
+            AssetKind::Noise => self.params.noise_params.kind == crate::osc::NoiseType::Sample,
             AssetKind::Wavetable => slot
                 .strip_prefix("wt")
                 .and_then(|n| n.parse::<usize>().ok())
                 .is_some_and(|s| {
-                    self.osc_params.iter().any(|o| {
+                    self.params.osc_params.iter().any(|o| {
                         o.mode == crate::osc::OscMode::Wavetable && o.bank == crate::wavetable::NUM_WT_BANKS + s
                     })
                 }),

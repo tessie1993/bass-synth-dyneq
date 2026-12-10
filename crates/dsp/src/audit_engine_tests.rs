@@ -141,7 +141,7 @@ fn init_patch_matches_the_reference_init_preset() {
         SynthFilterType::Ladder6 as u8 as f32,
         "Init filter type is MG Low 6 (manual p.142)"
     );
-    assert!(eng.mod_slots.iter().all(|s| s.source == ModSource::None));
+    assert!(eng.params.mod_slots.iter().all(|s| s.source == ModSource::None));
     assert_eq!(eng.get_param(2400), 0.0, "no velocity to amp until it is assigned");
     assert_eq!(eng.get_param(2), 0.0);
     let same = {
@@ -260,7 +260,7 @@ fn active_voices_source_is_relative_to_the_poly_count() {
         let mut eng = init_engine();
         eng.set_param(2401, poly);
         eng.set_param(118, 0.0);
-        eng.mod_slots[0] = ModSlot::to(ModSource::ActiveVoices, 118, 1.0, false);
+        eng.params.mod_slots[0] = ModSlot::to(ModSource::ActiveVoices, 118, 1.0, false);
         eng.note_on(45, 1.0);
         let (l, _) = render(&mut eng, 9600);
         rms(&l[4800..])

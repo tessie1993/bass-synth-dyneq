@@ -3491,7 +3491,7 @@ mod tests {
             assert_eq!(other.get_param(id), eng.get_param(id), "id {id}");
         }
         assert_eq!(other.get_param(271), 9.0);
-        assert_eq!(other.fx_params.order[11], 3);
+        assert_eq!(other.params.fx_params.order[11], 3);
         let is_rack = |l: &&str| {
             l.split_once('=')
                 .and_then(|(k, _)| k.parse::<u32>().ok())
@@ -3502,7 +3502,7 @@ mod tests {
         assert!(other.import_patch(&old));
         assert_eq!(other.get_param(2072), 425.0);
         assert_eq!(other.get_param(2000), 0.0);
-        assert_eq!(other.fx_params.order[11], 11);
+        assert_eq!(other.params.fx_params.order[11], 11);
         other.set_param(2199, 5.0);
         assert_eq!(other.get_param(2199), 1.0);
     }

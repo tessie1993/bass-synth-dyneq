@@ -15,10 +15,14 @@ thread_local! {
 pub unsafe extern "C" fn engine_filter_curve_ptr(ptr: *const WasmHost, filter_idx: u32) -> *const f32 {
     let e = &(*ptr).engine;
     let f = filter_idx.min(1) as usize;
-    let p = if f == 0 { &e.filter1_params } else { &e.filter2_params };
+    let p = if f == 0 {
+        &e.params.filter1_params
+    } else {
+        &e.params.filter2_params
+    };
     CURVE.with(|c| {
         let mut c = c.borrow_mut();
-        bass_synth_dsp::filter::write_curve_db(p, &e.filter_extra[f], e.sample_rate, &mut c);
+        bass_synth_dsp::filter::write_curve_db(p, &e.params.filter_extra[f], e.sample_rate, &mut c);
         c.as_ptr()
     })
 }
@@ -72,12 +76,12 @@ mod tests {
             for f in 0..2 {
                 let eng = &(*e).engine;
                 let p = if f == 0 {
-                    &eng.filter1_params
+                    &eng.params.filter1_params
                 } else {
-                    &eng.filter2_params
+                    &eng.params.filter2_params
                 };
                 let mut want = vec![0.0; 2 * CURVE_BINS];
-                write_curve_db(p, &eng.filter_extra[f], 48_000.0, &mut want);
+                write_curve_db(p, &eng.params.filter_extra[f], 48_000.0, &mut want);
                 let got = std::slice::from_raw_parts(engine_filter_curve_ptr(e, f as u32), 2 * CURVE_BINS);
                 assert_eq!(got, &want[..], "filter {}", f + 1);
             }
@@ -113,7 +117,7 @@ mod tests {
                         pos,
                         "env {env} field {field}"
                     );
-                    let p = &(*e).engine.env_params[env as usize];
+                    let p = &(*e).engine.params.env_params[env as usize];
                     let id = env_knob_param(e, env, field);
                     assert_eq!(id, bass_synth_dsp::envelope::knob_param(env as usize, p, field));
                     for db in 0..2 {

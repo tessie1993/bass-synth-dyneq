@@ -59,7 +59,8 @@ impl BassSynthEngine {
     pub(crate) fn wt_doc_line(&self) -> Option<String> {
         let text = self.wt_doc.text.as_ref()?;
         let user = crate::wavetable::NUM_WT_BANKS;
-        self.osc_params
+        self.params
+            .osc_params
             .iter()
             .any(|o| o.mode == crate::osc::OscMode::Wavetable && o.bank == user)
             .then(|| format!("{LINE_KEY}={text}"))

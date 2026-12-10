@@ -91,7 +91,7 @@ pub unsafe extern "C" fn engine_lfo_matches(ptr: *mut WasmHost, lfo: u32, len: u
     let host = &*ptr;
     let (Some((g, _)), Some(p)) = (
         LfoGraph::from_blob(ext(host, len)),
-        host.engine.lfo_params.get(lfo as usize),
+        host.engine.params.lfo_params.get(lfo as usize),
     ) else {
         return 0;
     };
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn engine_lfo_matches(ptr: *mut WasmHost, lfo: u32, len: u
 /// Index of the factory shape LFO `lfo` plays, or -1.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_factory_match(ptr: *mut WasmHost, lfo: u32) -> i32 {
-    let Some(p) = (*ptr).engine.lfo_params.get(lfo as usize) else {
+    let Some(p) = (*ptr).engine.params.lfo_params.get(lfo as usize) else {
         return -1;
     };
     let cur = p.graph_view();
@@ -133,7 +133,7 @@ pub unsafe extern "C" fn engine_lfo_time_divs(ptr: *mut WasmHost) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_rate_menu(ptr: *mut WasmHost, lfo: u32) -> usize {
     let host = &mut *ptr;
-    let Some(p) = host.engine.lfo_params.get(lfo as usize) else {
+    let Some(p) = host.engine.params.lfo_params.get(lfo as usize) else {
         return 0;
     };
     let mut menu = [(0u8, 0u8); 64];
@@ -242,6 +242,7 @@ pub unsafe extern "C" fn engine_lfo_drag_weights(ptr: *mut WasmHost, lfo: u32, i
 pub unsafe extern "C" fn engine_lfo_extras_active(ptr: *mut WasmHost, lfo: u32) -> u32 {
     (*ptr)
         .engine
+        .params
         .lfo_params
         .get(lfo as usize)
         .is_some_and(lfo_edit::extras_active) as u32
