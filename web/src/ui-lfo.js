@@ -18,6 +18,7 @@ import { LFO_OP } from './web-audio.js';
 import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';
 import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
+import { attachResize } from './ui-resize.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
 const LFOED_PAD = 10;
@@ -1063,6 +1064,17 @@ export function mountLfoPanel(kit) {
   canvas.className = 's2-lfo-canvas';
   graphRow.append(canvas, buildTools(openBigEditor));
   card.appendChild(graphRow);
+  attachResize({
+    host,
+    area: 'lfo',
+    label: 'LFO graph',
+    target: canvas,
+    place: (el) => card.appendChild(el),
+    apply: (px) => {
+      canvas.style.height = px ? px + 'px' : '';
+      requestDraw();
+    },
+  });
   card.appendChild(buildBar());
   attachEditor(canvas);
 

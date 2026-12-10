@@ -1,5 +1,6 @@
 const STORE_KEY = 'bass-synth-ui-cards-v1';
 const BOOK_STORE_KEY = 'bass-synth-ui-book-v1';
+const SIZE_STORE_KEY = 'bass-synth-ui-sizes-v1';
 const NARROW_MQ = '(max-width: 599.98px)';
 const INTERACTIVE_SEL = 'button, select, input, textarea, a, [role="button"], .knob-widget, .s2-toggle';
 
@@ -36,6 +37,15 @@ function uiStore(key, valid) {
     all() {
       return { ...read() };
     },
+    clear() {
+      mem = {};
+      loaded = true;
+      try {
+        window.localStorage.removeItem(key);
+      } catch (_) {
+        /* in-memory only */
+      }
+    },
   };
 }
 
@@ -46,6 +56,23 @@ export const cardStore = {
   all: cardBools.all,
 };
 export const bookStore = uiStore(BOOK_STORE_KEY, (v) => typeof v === 'string' && v.length > 0 && v.length < 40);
+// Sizes of resizable areas (ui-resize.js), by the key the Rust engine names
+export const sizeStore = uiStore(SIZE_STORE_KEY, (v) => typeof v === 'number');
+
+const _layoutFolds = new Set();
+const _layoutResets = new Set();
+export function onLayoutReset(fn) {
+  _layoutResets.add(fn);
+}
+
+// Reset layout: every fold and size back to the page's own, and what else registered a layout (the keyboard dock)
+export function resetLayout() {
+  cardBools.clear();
+  sizeStore.clear();
+  _layoutFolds.forEach((api) => api.reset());
+  _layoutResets.forEach((fn) => fn());
+  requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+}
 
 // One-line summaries shown in a folded header, registered where the panel is built
 const summaries = new WeakMap();
@@ -164,7 +191,13 @@ export function makeCollapsible(card, head, body, opts = {}) {
     },
     isOpen: () => open,
     refreshSummary,
+    reset() {
+      if (open === defaultOpen) return;
+      apply(defaultOpen, false);
+      card.dispatchEvent(new CustomEvent('card-toggle', { bubbles: true, detail: { id, open } }));
+    },
   };
+  _layoutFolds.add(api);
 
   if (group) {
     if (!groups.has(group)) groups.set(group, new Set());

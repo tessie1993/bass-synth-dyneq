@@ -37,6 +37,7 @@ MODULE_ORDER = [
     "device-store.js",
     "content-packs.js",
     "ui-shell.js",
+    "ui-resize.js",
     "mod-assign.js",
     "ui-lfo.js",
     "ui-curve-edit.js",

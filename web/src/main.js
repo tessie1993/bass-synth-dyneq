@@ -10,7 +10,7 @@ import { mountRefPresetImport } from './ref-preset-import.js';
 import { openPresetBrowser, presetBrowserName, stepPreset, syncPresetBrowser } from './ui-preset-browser.js';
 import { ASSET_TARGET, importAndReport, mountAssetImport, pickFiles, setAssetHandler } from './asset-import.js';
 import { askPersistence, exportPatchFile, importPatchFile, onStoreNotice, openDeviceStore } from './device-store.js';
-import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries, scheduleCardSummaries } from './ui-shell.js';
+import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries, scheduleCardSummaries, resetLayout } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
   const headerEl = document.getElementById('app-header');
@@ -142,6 +142,13 @@ function bootstrapBassSynthApp() {
   panicBtn.className = 'hdr-btn is-panic';
   panicBtn.textContent = 'PANIC';
 
+  const layoutBtn = document.createElement('button');
+  layoutBtn.type = 'button';
+  layoutBtn.className = 'hdr-btn hdr-reset-layout';
+  layoutBtn.textContent = 'RESET LAYOUT';
+  layoutBtn.title = 'Put folded panels and resized areas back to their defaults on this device';
+  layoutBtn.addEventListener('click', () => resetLayout());
+
   const mainWrap = document.createElement('div');
   mainWrap.className = 'kb-pb-wrap';
   const mainLbl = document.createElement('span');
@@ -205,7 +212,7 @@ function bootstrapBassSynthApp() {
   const menuPanel = document.createElement('div');
   menuPanel.className = 'hdr-menu-panel';
   menuPanel.hidden = true;
-  [savePresetBtn, delPresetBtn, initPresetBtn, assetFilesBtn, assetFolderBtn, exportBtn, importBtn, panicBtn].forEach((b) =>
+  [savePresetBtn, delPresetBtn, initPresetBtn, assetFilesBtn, assetFolderBtn, exportBtn, importBtn, layoutBtn, panicBtn].forEach((b) =>
     menuPanel.appendChild(b)
   );
   savePresetBtn.textContent = 'SAVE PRESET';

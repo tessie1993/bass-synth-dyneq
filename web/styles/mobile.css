@@ -873,3 +873,22 @@
     text-shadow: 0 0 10px var(--glow-mod);
   }
 }
+
+/* Resize handles (ui-resize.js): a grip bar across its area; 24 px tall wherever a finger can be the pointer */
+.rz-handle { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; box-sizing: border-box; height: 12px; cursor: ns-resize; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.rz-handle[hidden] { display: none; }
+.rz-grip { width: 40px; height: 4px; border-radius: 2px; background: var(--border-bevel); pointer-events: none; }
+.rz-handle:hover .rz-grip, .rz-handle.is-dragging .rz-grip { background: var(--s2-cyan-bright); }
+.rz-handle:focus-visible { outline: 2px solid var(--s2-cyan-bright); outline-offset: -2px; }
+@media (any-pointer: coarse) {
+  .rz-handle { height: 24px; }
+  .rz-grip { width: 48px; }
+}
+.kb-dock[data-sized] .kb-keys-outer { height: var(--kb-keys-h); }
+.kb-dock[data-kb-state="hidden"] > .rz-handle { display: none; }
+.sq-stage > .rz-handle { order: 1; }
+/* a phone roll with a size of its own: the clip editor grows with it and the page scrolls to its toolbar */
+@media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
+  .sq-root[data-mode="clip"]:not(.is-collapsed):has(.sq-roll-box[data-sized]) { height: auto; }
+  .sq-roll-box[data-sized] { flex: 0 0 auto; }
+}

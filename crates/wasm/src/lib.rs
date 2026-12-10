@@ -18,6 +18,7 @@ mod ids;
 mod keys;
 mod knob;
 mod lanes;
+mod layout;
 mod lfo;
 mod library;
 mod multisample;

@@ -3,6 +3,7 @@
 //! `bytes` buffers carry lists and files; `res` holds extra results of the last call.
 
 use crate::keys::KeysHost;
+use crate::layout::LayoutHost;
 use crate::roll::RollHost;
 use crate::WasmHost;
 use bass_synth_dsp::clip::{CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
@@ -26,6 +27,7 @@ pub struct SeqHost {
     writer: SlotWriter,
     pub(crate) roll: RollHost,
     pub(crate) keys: KeysHost,
+    pub(crate) layout: LayoutHost,
     pub(crate) rack: bass_synth_dsp::seq_rack::RackSync,
 }
 
@@ -88,6 +90,7 @@ pub extern "C" fn seq_host_create() -> *mut SeqHost {
         writer: SlotWriter::default(),
         roll: RollHost::default(),
         keys: KeysHost::default(),
+        layout: LayoutHost::default(),
         rack: Default::default(),
     }))
 }
