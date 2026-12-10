@@ -45,6 +45,7 @@ pub mod osc_opts;
 pub mod osc_panel;
 pub mod osc_source;
 pub mod osc_view;
+pub mod pages_view;
 pub mod param_meta;
 pub mod params;
 pub mod patch;
