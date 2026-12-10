@@ -1792,11 +1792,6 @@ impl OscState {
                 if v == 0 {
                     self.playhead = pos.map_or(-1.0, |p| p as f32);
                 }
-                // before the loop the warp spans the opening, not the loop
-                let (lo, hi) = match pos {
-                    Some(p) if p < lo => (sample_region(params).0.min(lo), lo),
-                    _ => (lo, hi),
-                };
                 (pos, lo, hi)
             };
             let ratio = vrate * len;
