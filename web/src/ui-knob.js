@@ -81,8 +81,8 @@ export function createKnob(container, opts) {
   const modRing = part('path', 'knob-mod-ring');
   part('circle', 'knob-cap', { cx: '30', cy: '30', r: '18' });
   const pointer = part('line', 'knob-pointer', { stroke: '#eefdff', 'stroke-width': '2.4', 'stroke-linecap': 'round' });
-  const modDot = part('circle', 'knob-mod-dot', { r: '2.5' });
   dialWrap.appendChild(svg);
+  let modDot = null;
 
   // The name is the control's menu button (mod-assign.js opens the menu on a tap) and, held, its drag handle
   const labelEl = document.createElement('div');
@@ -102,9 +102,29 @@ export function createKnob(container, opts) {
 
   if (container) container.appendChild(root);
 
+  const shown = new Map();
   const show = (el, d) => {
+    if (shown.get(el) === d) return;
+    shown.set(el, d);
     el.setAttribute('d', d);
     el.style.display = d ? '' : 'none';
+  };
+  // The live dot moves every frame: on a canvas, so the page is not repainted for it
+  const drawDot = (d) => {
+    if (!modDot) {
+      if (!d) return;
+      modDot = document.createElement('canvas');
+      modDot.className = 'knob-mod-dot';
+      modDot.width = modDot.height = rustKnob('dot_canvas');
+      dialWrap.appendChild(modDot);
+    }
+    const ctx = modDot.getContext('2d');
+    ctx.clearRect(0, 0, modDot.width, modDot.height);
+    if (!d) return;
+    ctx.fillStyle = getComputedStyle(modDot).color;
+    ctx.beginPath();
+    ctx.arc(d[0], d[1], d[2], 0, Math.PI * 2);
+    ctx.fill();
   };
   // Modulation moves only the rings and the dot: redrawing the readout too re-inserts its text node every frame,
   // which re-runs the rack's :has() rules over the whole page
@@ -112,11 +132,7 @@ export function createKnob(container, opts) {
     const v = rustKnobView(h);
     show(modOther, v.other);
     show(modRing, v.ring);
-    if (v.dot) {
-      modDot.setAttribute('cx', v.dot[0]);
-      modDot.setAttribute('cy', v.dot[1]);
-    }
-    modDot.style.display = v.dot ? '' : 'none';
+    drawDot(v.dotPx);
     return v;
   };
   const render = () => {

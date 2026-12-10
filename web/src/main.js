@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, TELE, NAV, NAV_PAGES, NAV_PAGE_SCREENS, NAV_SCREENS, NAV_GROUPS, NAV_GROUP_LABELS, VIEW_MODES, VIEW_MODE_LABELS, VIEW_MODE_SHORT, navGroupOf, navPress } from './web-audio.js';
+import { PARAM_ID, TELE, NAV, NAV_PAGES, NAV_PAGE_SCREENS, NAV_SCREENS, NAV_GROUPS, NAV_GROUP_LABELS, VIEW_MODES, VIEW_MODE_LABELS, VIEW_MODE_SHORT, navGroupOf, navPress, meterCellCount, meterCells } from './web-audio.js';
 import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -167,7 +167,11 @@ function bootstrapBassSynthApp() {
   meterWrap.title = 'Stereo Output Peak';
   const meterFill = document.createElement('div');
   meterFill.className = 'master-meter-fill';
-  meterWrap.appendChild(meterFill);
+  meterFill.hidden = true;
+  const meterMask = document.createElement('canvas');
+  meterMask.className = 'master-meter-mask';
+  meterMask.height = 1;
+  meterWrap.append(meterFill, meterMask);
 
   mainWrap.appendChild(mainLbl);
   mainWrap.appendChild(mainSlider);
@@ -854,25 +858,35 @@ function bootstrapBassSynthApp() {
       if (typeof ResizeObserver === 'function') new ResizeObserver(syncNavH).observe(groupBar);
       synthUi.onViewChange(currentView);
 
-      let meterLevel = '';
+      meterMask.width = meterCellCount();
+      let meterLevel = -1;
+      // A frame is drawn when a telemetry message arrived: with nothing new the page asks for no frames at all
       const renderLoop = () => {
-        rafId = requestAnimationFrame(renderLoop);
+        rafId = 0;
         if (document.hidden) return;
         const telemetry = host.getTelemetry();
         if (synthUi && currentView !== 'eq') synthUi.renderFrame(telemetry);
         if (eqUi && currentView !== 'synth') eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
         if (telemetry && telemetry.length > TELE.meterOutR) {
-          const peak = Math.max(Math.abs(telemetry[TELE.meterOutL] || 0), Math.abs(telemetry[TELE.meterOutR] || 0));
-          const level = Math.max(0, Math.min(1, peak)).toFixed(2);
+          const level = meterCells(telemetry[TELE.meterOutL], telemetry[TELE.meterOutR]);
           if (level !== meterLevel) {
             meterLevel = level;
-            meterFill.style.transform = `scaleX(${level})`;
+            const ctx = meterMask.getContext('2d');
+            ctx.clearRect(0, 0, meterMask.width, 1);
+            ctx.fillStyle = getComputedStyle(meterMask).color;
+            ctx.fillRect(level, 0, meterMask.width, 1);
+            meterFill.hidden = false;
           }
         }
       };
+      const frameSoon = () => {
+        if (!rafId) rafId = requestAnimationFrame(renderLoop);
+      };
       if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(renderLoop);
+      rafId = 0;
+      host.on('tick', frameSoon);
+      frameSoon();
     })
     .catch((err) => {
       const msg = err && err.message ? err.message : String(err);

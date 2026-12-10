@@ -237,6 +237,9 @@ export const faderPos = (id, v) => _aeEx.param_fader_pos(id, v);
 export const faderValue = (id, t) => _aeEx.param_fader_value(id, t);
 export const faderDbPos = (id, db) => _aeEx.param_fader_db_pos(id, db);
 export const eqQFromDrag = (dist) => _aeEx.eq_q_from_drag(dist);
+// Lit cells of the header output meter, and its bitmap width (one px per cell)
+export const meterCells = (l, r) => _aeEx.ui_meter_cells(l, r);
+export const meterCellCount = () => _aeEx.ui_meter_cell_count();
 // Controls of oscillator `osc` in mode `mode` (crates/dsp/src/osc_panel.rs), in display order:
 // [{ kind, id, size, accent, pane, label, options }]
 export const oscPanelLayout = (osc, mode) => _aeShellJson(_aeEx.osc_panel_json(osc, mode));
@@ -426,13 +429,14 @@ export class WebAudioHost {
     this._userSamples = {};
 
     this._telemetry = new Float32Array(0);
+    this._ticks = 0;
     // Per-band EQ curves, and the right / side curves (static bins, then live bins); sized by init()
     this._bandCurves = [];
     this._rsCurve = new Float32Array(0);
     this._modView = new Float32Array(1);
     this._lfoTraces = new Float32Array(0);
 
-    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw
+    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw; 'tick' on each telemetry message
     this._listeners = {
       param: new Set(),
       preset: new Set(),
@@ -441,6 +445,7 @@ export class WebAudioHost {
       note: new Set(),
       history: new Set(),
       view: new Set(),
+      tick: new Set(),
     };
   }
 
@@ -683,7 +688,9 @@ export class WebAudioHost {
 
   // Telemetry plus the Rust engine's param snapshot: committed to the page model, which says what changed.
   _onTick(msg) {
+    this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
+    this._emit('tick');
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
@@ -1938,6 +1945,11 @@ export class WebAudioHost {
 
   getTelemetry() {
     return this._telemetry;
+  }
+
+  // Telemetry messages so far: a frame whose count did not move has nothing new to draw
+  telemetryTicks() {
+    return this._ticks;
   }
 
   getBandCurve(bandIdx) {

@@ -2,7 +2,7 @@
 //! forwards raw pointer, wheel and key events and draws the `knob_view` JSON.
 
 use crate::shell::{jstr, put_shell};
-use bass_synth_dsp::knob::{Knob, ModRange};
+use bass_synth_dsp::knob::{Knob, ModRange, DOT_CANVAS_PX};
 use bass_synth_dsp::param_meta::meta;
 use std::cell::RefCell;
 
@@ -151,8 +151,15 @@ pub extern "C" fn knob_set_mod(
     with(h, |k, _| k.set_mod(m) as u32)
 }
 
-/// The dial as JSON into the shell text buffer: `{ bg, track, other, ring, pointer: [x1, y1, x2, y2], dot: [cx, cy]
-/// | null, text, off, neg }` (path data and coordinates as SVG attribute text); returns the byte length.
+/// Side in px of the bitmap the modulation dot is drawn on (`dotPx` of `knob_view`).
+#[no_mangle]
+pub extern "C" fn knob_dot_canvas() -> u32 {
+    DOT_CANVAS_PX as u32
+}
+
+/// The dial as JSON into the shell text buffer: `{ bg, track, other, ring, pointer: [x1, y1, x2, y2], dotPx: [x, y,
+/// r] | null, dot: [cx, cy] | null, text, off, neg }` (path data and coordinates as SVG attribute text; `dotPx` in
+/// px of the `knob_dot_canvas` bitmap); returns the byte length.
 #[no_mangle]
 pub extern "C" fn knob_view(h: u32) -> usize {
     let Some(v) = KNOBS.with(|k| match k.borrow().get(h as usize) {
@@ -191,6 +198,11 @@ pub extern "C" fn knob_view(h: u32) -> usize {
     };
     o.push_str(",\"pointer\":");
     list(&mut o, &v.pointer);
+    o.push_str(",\"dotPx\":");
+    match &v.dot_px {
+        Some([x, y, r]) => o.push_str(&format!("[{x:.2},{y:.2},{r:.2}]")),
+        None => o.push_str("null"),
+    }
     o.push_str(",\"dot\":");
     match &v.dot {
         Some(d) => list(&mut o, d),
@@ -257,10 +269,11 @@ mod tests {
         assert!(v.starts_with(
             "{\"bg\":\"M 13.03 46.97 A 24 24 0 1 1 46.97 46.97\",\"track\":\"M 13.03 46.97 A 24 24 0 0 1 30.00 6.00\""
         ));
-        assert!(v.ends_with(",\"dot\":null,\"off\":false,\"neg\":false}"));
+        assert!(v.ends_with(",\"dotPx\":null,\"dot\":null,\"off\":false,\"neg\":false}"));
+        assert_eq!(knob_dot_canvas(), 180);
         assert_eq!(knob_set_mod(h, 1, 0.0, 0.25, 0.0, 0.0, 1.0, 1.0, f64::NAN, f64::NAN), 1);
         let v = view(h);
-        assert!(v.contains("\"dot\":[\"30.00\",\"2.50\"],\"off\":true,\"neg\":true}"));
+        assert!(v.contains("\"dotPx\":[90.00,7.50,7.50],\"dot\":[\"30.00\",\"2.50\"],\"off\":true,\"neg\":true}"));
         assert_eq!(knob_set_mod(h, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), 1);
         assert_eq!(view(9999), "");
         knob_free(h);
