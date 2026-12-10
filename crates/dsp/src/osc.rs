@@ -4383,6 +4383,37 @@ mod osc_panel_tests {
     }
 
     #[test]
+    fn default_unison_keeps_a_steady_fundamental_from_note_to_note() {
+        let p = OscParams {
+            unison: 16,
+            level: 1.0,
+            ..Default::default()
+        };
+        let lib = SampleLibrary::new();
+        let wt = WavetableLibrary::new();
+        let fund = |p: &OscParams, seed: u32| {
+            let mut rng = Rng::new(seed);
+            let mut osc = OscState::new();
+            osc.note_on(p, &mut rng, false);
+            let out: Vec<f32> = (0..48_000)
+                .map(|_| {
+                    osc.process_sample(p, 55.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng)
+                        .0
+                })
+                .collect();
+            20.0 * tone(&out[4_800..], 55.0).log10()
+        };
+        let aligned = fund(&OscParams { phase_rand: 0.0, ..p }, 1);
+        for seed in 1..33 {
+            let f = fund(&p, seed);
+            assert!(
+                f > aligned - 3.0,
+                "note {seed}: fundamental {f} dB, {aligned} dB with the voices aligned"
+            );
+        }
+    }
+
+    #[test]
     fn unison_wt_pos_and_warp_spread_change_the_voices() {
         let base = OscParams {
             level: 1.0,
