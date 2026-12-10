@@ -5,6 +5,7 @@
 
 use crate::formats::FormatsJob;
 use bass_synth_formats::device_store::{self as store, Carried, TableRef, TableShape};
+use bass_synth_formats::preset::missing;
 use bass_synth_formats::preset::push_json_str;
 use bass_synth_formats::user_presets;
 use core::fmt::Write;
@@ -293,4 +294,82 @@ mod tests {
         assert_eq!(formats_store_steps(0, 0), store::STEP_MARK);
         assert_eq!(formats_store_steps(v, 0), 0);
     }
+
+    #[test]
+    fn missing_tables_are_planned_remembered_and_searched_through_the_job() {
+        unsafe {
+            let job = formats_job_new();
+            let missing = r#"[{"key":"phreak","name":"Phreak","oscs":[0,1],"label":"A, B use 'Phreak'"}]"#;
+            let lib = r#"[{"id":900003,"name":"upload"}]"#;
+            put(job, &format!("{missing}\0{lib}\0"));
+            formats_missing_plan(job);
+            assert!(
+                text(job).contains(r#""label":"A, B use 'Phreak'","choose":"Choose file…""#),
+                "{}",
+                text(job)
+            );
+            put(job, "");
+            fill(formats_job_path(job, 6), "Phreak");
+            formats_missing_remember(job, 900003);
+            let answers = text(job);
+            assert_eq!(answers, "phreak\t900003\n");
+            put(job, &format!("{missing}\0{lib}\0{answers}"));
+            formats_missing_plan(job);
+            assert_eq!(
+                text(job),
+                r#"{"load":[{"osc":0,"id":900003},{"osc":1,"id":900003}],"prompt":null}"#
+            );
+            put(job, "a/x.wav\nb/Phreak.wav");
+            fill(formats_job_path(job, 8), "Phreak\0b");
+            formats_missing_search(job);
+            assert!(
+                text(job).contains(r#""rows":[{"index":1,"name":"Phreak.wav","folder":"b","match":"same name"}]"#),
+                "{}",
+                text(job)
+            );
+            formats_job_free(job);
+        }
+    }
+}
+
+fn split_nul(bytes: &[u8]) -> (String, String) {
+    let text = String::from_utf8_lossy(bytes);
+    let (a, b) = text.split_once('\0').unwrap_or((&text, ""));
+    (a.to_string(), b.to_string())
+}
+
+/// Input = a preset's `missing` report member, NUL, the wavetable library JSON, NUL, the remembered
+/// answers -> text = `{"load":[{"osc","id"}],"prompt":null|{...}}` (`preset::missing::plan`).
+#[no_mangle]
+pub unsafe extern "C" fn formats_missing_plan(job: *mut FormatsJob) -> usize {
+    let j = &mut *job;
+    let input = input_text(j);
+    let mut parts = input.splitn(3, '\0');
+    let missing = parts.next().unwrap_or("");
+    let library = parts.next().unwrap_or("[]");
+    let answers = parts.next().unwrap_or("");
+    j.text = missing::plan(missing, library, answers).into_bytes();
+    j.text.len()
+}
+
+/// Input = remembered answers, path = a missing table's key -> text = the answers with that table
+/// answered by stored table `id`.
+#[no_mangle]
+pub unsafe extern "C" fn formats_missing_remember(job: *mut FormatsJob, id: u32) -> usize {
+    let j = &mut *job;
+    let key = String::from_utf8_lossy(&take(&mut j.path)).into_owned();
+    let answers = input_text(j);
+    j.text = missing::remember(&answers, &key, id).into_bytes();
+    j.text.len()
+}
+
+/// Input = relative file paths, one per line, path = table name, NUL, filter text -> text = the
+/// search screen with its ranked rows (`preset::missing::search`).
+#[no_mangle]
+pub unsafe extern "C" fn formats_missing_search(job: *mut FormatsJob) -> usize {
+    let j = &mut *job;
+    let (name, filter) = split_nul(&take(&mut j.path));
+    let paths = input_text(j);
+    j.text = missing::search(&name, &paths, &filter).into_bytes();
+    j.text.len()
 }

@@ -2668,6 +2668,33 @@ export class WebAudioHost {
     return ex.formats_table_relink(job) ? this._fmtOut() : null;
   }
 
+  // An imported preset's missing tables (info.missing), the wavetable library and the remembered answers
+  // -> { load: [{ osc, id }], prompt } (crates/formats preset/missing.rs).
+  missingTablesPlan(missing, library, answers) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(`${JSON.stringify(missing || [])}\0${JSON.stringify(library || [])}\0${answers || ''}`));
+    ex.formats_missing_plan(job);
+    return JSON.parse(this._fmtText());
+  }
+
+  // The remembered answers with missing table `key` answered by stored table `id`.
+  missingTablesRemember(answers, key, id) {
+    const { ex, job } = this._fmt();
+    this._fmtPath(key);
+    this._fmtInput(_aeBytes(answers));
+    ex.formats_missing_remember(job, id >>> 0);
+    return this._fmtText();
+  }
+
+  // The search screen for table `name` over relative file `paths`, narrowed by `filter`.
+  missingTablesSearch(name, paths, filter) {
+    const { ex, job } = this._fmt();
+    this._fmtPath(`${name}\0${filter || ''}`);
+    this._fmtInput(_aeBytes(paths.join('\n')));
+    ex.formats_missing_search(job);
+    return JSON.parse(this._fmtText());
+  }
+
   // A patch file carrying tables [{ osc, frames, cycle, sized, morph, name, pcm }]; null when it is not one.
   bundleTables(text, tables) {
     const { ex, job } = this._fmt();

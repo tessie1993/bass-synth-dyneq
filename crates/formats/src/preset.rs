@@ -8,6 +8,7 @@ mod fxp;
 mod inflate;
 pub(crate) mod json;
 mod map;
+pub mod missing;
 mod report;
 pub mod survey;
 mod value;
@@ -429,6 +430,13 @@ pub fn import(b: &[u8], kind: Kind) -> Result<Imported, Error> {
 
 fn round_to(v: f64, scale: f64) -> f64 {
     js_round(v * scale) / scale
+}
+
+/// The tables the enabled oscillators of a mapped preset name and this synth does not have.
+pub fn missing_tables(m: &Mapped) -> Vec<missing::MissingTable> {
+    missing::group(&m.missing_tables, |o| {
+        m.get(map::osc_id(o, 0)).is_some_and(|v| v >= 0.5)
+    })
 }
 
 /// Our patch text for a mapped preset: init patch, mapped parameters, LFO graphs.

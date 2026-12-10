@@ -344,7 +344,9 @@ impl Batch {
                     );
                     bufs.push(smp.pcm.clone());
                 }
-                s.push_str("]}");
+                s.push_str("],\"missing\":");
+                s.push_str(&super::missing::to_json(&super::missing_tables(&m)));
+                s.push('}');
                 Output {
                     json: s,
                     patch: Some(super::patch_text(&m)),
@@ -540,6 +542,59 @@ mod tests {
         assert!(!out.json.contains("to 16 frames"), "{}", out.json);
         b.add("shape.XferShape", b"garbage".to_vec());
         assert!(b.next_item().unwrap().bufs.is_empty());
+    }
+
+    fn cbor_text(c: &mut Vec<u8>, s: &str) {
+        if s.len() < 24 {
+            c.push(0x60 | s.len() as u8);
+        } else {
+            c.extend_from_slice(&[0x78, s.len() as u8]);
+        }
+        c.extend_from_slice(s.as_bytes());
+    }
+
+    /// Oscillator `o` (enabled or not) playing the table at `path`, as a CBOR map entry.
+    fn cbor_osc(c: &mut Vec<u8>, o: usize, on: bool, path: &str) {
+        cbor_text(c, &format!("Oscillator{o}"));
+        c.push(0xa2);
+        cbor_text(c, "plainParams");
+        c.push(0xa1);
+        cbor_text(c, "kParamEnable");
+        c.push(0xfb);
+        c.extend_from_slice(&(if on { 1.0f64 } else { 0.0 }).to_be_bytes());
+        cbor_text(c, &format!("WTOsc{o}"));
+        c.push(0xa1);
+        cbor_text(c, "relativePathToWT");
+        cbor_text(c, path);
+    }
+
+    #[test]
+    fn preset_items_name_the_tables_their_enabled_oscillators_need() {
+        let mut c = Vec::from([0xa3]);
+        cbor_osc(&mut c, 0, true, "Lib/Acid/OV.FM - Phreak.wav");
+        cbor_osc(&mut c, 1, true, "Other/ov.fm - phreak.wav");
+        cbor_osc(&mut c, 2, false, "Lib/Grit.wav");
+        let bytes = super::super::survey::tests::container("{}", &c);
+        let mut b = Batch::new();
+        b.add("Lead", bytes);
+        let out = b.next_item().unwrap();
+        assert!(
+            out.json.ends_with(
+                r#","missing":[{"key":"ov.fm - phreak","name":"OV.FM - Phreak","oscs":[0,1],"label":"A, B use 'OV.FM - Phreak'"}]}"#
+            ),
+            "{}",
+            out.json
+        );
+        let mut c = Vec::from([0xa1]);
+        cbor_osc(&mut c, 0, true, "Tables/Basic Shapes.wav");
+        let bytes = super::super::survey::tests::container("{}", &c);
+        b.add("Init", bytes);
+        let out = b.next_item().unwrap();
+        assert!(
+            out.json.ends_with(r#","missing":[]}"#),
+            "a table we have asks for nothing: {}",
+            out.json
+        );
     }
 
     #[test]
