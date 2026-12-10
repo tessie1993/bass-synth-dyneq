@@ -1,6 +1,6 @@
 // Rotary knob and typed-value field. The knob's value lives in the Rust engine: this file builds the DOM, sends
 // pointer, wheel and key events to the engine (host.knobInput on `target`, a param id by default) and draws the dial
-// Rust returns for the value the engine reported (`read`, getParam by default). The page side of the knob
+// Rust returns: a knob on a param from the Rust patches for it, any other from `read` (host.onPatches). The page side of the knob
 // (crates/wasm/src/knob.rs) only says what a pointer event is. A knob bound to a param (paramId) is a modulation
 // destination when Rust says so: ring, depth handle and menu come from mod-assign.js.
 // onReset: one undo step back to the default (else the Rust engine resets the param);
@@ -22,7 +22,7 @@ import {
   rustKnobKey,
   rustKnobView,
 } from './web-audio.js';
-import { uiAttr, uiText } from './ui-theme.js';
+import { uiAttr, uiPatchMap, uiText } from './ui-theme.js';
 
 // Controls that show modulation, by destination param id: { el, setModulation(ring, color), setModHandle? }
 export const MOD_KNOBS = new Map();
@@ -38,6 +38,13 @@ export function registerModKnob(id, inst) {
   }
   return inst;
 }
+
+// One patch map per host for every knob on a param: Rust sends its track, pointer and readout when they change
+const _knobPatchMaps = new WeakMap();
+const _knobPatches = (host) => {
+  if (!_knobPatchMaps.has(host)) _knobPatchMaps.set(host, uiPatchMap(host));
+  return _knobPatchMaps.get(host);
+};
 
 const _knobFree = new FinalizationRegistry((h) => rustKnob('free', h));
 const _knobSvg = 'http://www.w3.org/2000/svg';
@@ -153,6 +160,20 @@ export function createKnob(container, opts) {
     uiAttr(dialWrap, 'aria-valuenow', value);
     return v;
   };
+  // A knob that shows its param as Rust projects it draws from patches; the others draw what `read` gives
+  const patched = paramId >= 0 && options.target == null && typeof options.read !== 'function' && typeof options.format !== 'function';
+  if (patched) {
+    _knobPatches(host)(paramId, root, (p) => {
+      if (p.track !== undefined) {
+        uiAttr(trackVal, 'd', p.track);
+        ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => uiAttr(pointer, a, p.ptr[i]));
+      }
+      if (p.text !== undefined) {
+        uiText(valEl, p.text);
+        uiAttr(dialWrap, 'aria-valuetext', p.text);
+      }
+    });
+  }
   const send = (gesture, e, x, y) => host.knobInput(target, gesture, flags(e), x, y, e.timeStamp);
 
   let pressTimer = null;
@@ -276,8 +297,8 @@ export function createKnob(container, opts) {
 
   const api = {
     el: root,
-    // Draws the value the Rust engine reported last
-    refresh: render,
+    // Draws the value the Rust engine reported last (a patched knob redraws from its patches)
+    refresh: patched ? drawMod : render,
     // m: null, or { lo, hi, cur, active, neg, sel, olo, ohi } in knob fractions from the value
     setModulation(m, color) {
       const c = color || '';

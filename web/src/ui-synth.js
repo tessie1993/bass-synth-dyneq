@@ -1,7 +1,7 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade, uiBox, uiText, uiHidden } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade, uiBox, uiText, uiHidden, uiAttr, uiPatchMap } from './ui-theme.js';
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import { MULTISAMPLE_MODE, createInstrumentView, instrumentLabel, openInstrumentMenu } from './ui-multisample.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
@@ -175,6 +175,8 @@ export function mountSynthUi(container, host) {
   container.appendChild(root);
 
   const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
+  // Controls Rust draws: each takes the patches for its param id
+  const bindPatch = uiPatchMap(host);
   const content = createContentLibrary(host);
   window.__BASS_SYNTH_CONTENT__ = content;
   // Imported tables and samples go into an oscillator through the content library
@@ -242,11 +244,10 @@ export function mountSynthUi(container, host) {
     sel.addEventListener('change', () => {
       host.setParam(id, Number(sel.value), true);
     });
-    const sync = () => {
-      sel.value = String(Math.round(host.getParam(id)));
-    };
-    registerSync(id, sync);
-    sync();
+    sel.value = String(host.paramPick(id));
+    bindPatch(id, sel, (p) => {
+      if (p.pick !== undefined) sel.value = String(p.pick);
+    });
     markModDest(sel, id);
     return sel;
   }
@@ -260,13 +261,14 @@ export function mountSynthUi(container, host) {
       host.pushUndo();
       host.toggleParam(id, e.timeStamp);
     });
-    const sync = () => {
-      const on = host.getParam(id) >= 0.5;
+    const show = (on) => {
       btn.classList.toggle('is-active', on);
-      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      uiAttr(btn, 'aria-pressed', on);
     };
-    registerSync(id, sync);
-    sync();
+    show(host.getParam(id) >= 0.5);
+    bindPatch(id, btn, (p) => {
+      if (p.on !== undefined) show(p.on);
+    });
     markModDest(btn, id);
     return btn;
   }
@@ -281,13 +283,14 @@ export function mountSynthUi(container, host) {
       host.pushUndo();
       host.toggleParam(id, e.timeStamp);
     });
-    const sync = () => {
-      const on = host.getParam(id) >= 0.5;
+    const show = (on) => {
       btn.classList.toggle('is-on', on);
-      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      uiAttr(btn, 'aria-pressed', on);
     };
-    registerSync(id, sync);
-    sync();
+    show(host.getParam(id) >= 0.5);
+    bindPatch(id, btn, (p) => {
+      if (p.on !== undefined) show(p.on);
+    });
     markModDest(btn, id);
     return btn;
   }
@@ -314,12 +317,11 @@ export function mountSynthUi(container, host) {
       host.pushUndo();
       host.stepParam(id, 1, e.timeStamp);
     });
-    const sync = () => {
-      const v = Math.round(host.getParam(id));
-      valEl.textContent = (prefix ? prefix + ' ' : '') + v;
-    };
-    registerSync(id, sync);
-    sync();
+    const show = (v) => uiText(valEl, (prefix ? prefix + ' ' : '') + v);
+    show(host.paramPick(id));
+    bindPatch(id, valEl, (p) => {
+      if (p.pick !== undefined) show(p.pick);
+    });
 
     wrap.appendChild(dec);
     wrap.appendChild(valEl);
@@ -1039,7 +1041,7 @@ export function mountSynthUi(container, host) {
       onStep: () => host.touchUndo(id),
       onEnd: () => host.editEnd(),
     });
-    registerSync(id, k.refresh);
+    if (overrides && overrides.format) registerSync(id, k.refresh);
     return k;
   }
 

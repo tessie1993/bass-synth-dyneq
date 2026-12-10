@@ -84,6 +84,12 @@ pub unsafe extern "C" fn engine_param_hold_end(ptr: *mut WasmHost, event_ms: f64
     (*ptr).engine.param_hold_end(event_ms)
 }
 
+/// The whole number or menu entry param `id` shows at `v` (`view::pick_of`), `i32::MIN` when it shows none.
+#[no_mangle]
+pub extern "C" fn ui_param_pick(id: u32, v: f32) -> i32 {
+    bass_synth_dsp::param_meta::meta(id).map_or(i32::MIN, |m| bass_synth_dsp::view::pick_of(m, v))
+}
+
 /// The recorder clock (m:ss.s) of `sec` seconds into the shell text buffer; returns the byte length.
 #[no_mangle]
 pub extern "C" fn ui_clock_text(sec: f64) -> usize {

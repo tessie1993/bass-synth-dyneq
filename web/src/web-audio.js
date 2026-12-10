@@ -3141,6 +3141,16 @@ export class WebAudioHost {
     this._input([_aeCall('engine_param_hold', [id >>> 0, Number(delta) || 0])], at);
   }
 
+  // The whole number or menu entry param `id` shows now (Rust view::pick_of).
+  paramPick(id) {
+    return this._ex.ui_param_pick(id >>> 0, this.getParam(id));
+  }
+
+  // The recorder clock text of `sec` seconds.
+  clockText(sec) {
+    return _aeView('shell_text_ptr', this._ex.ui_clock_text(Number(sec) || 0));
+  }
+
   holdParamEnd(at = performance.now()) {
     this._input([_aeCall('engine_param_hold_end', [])], at);
   }

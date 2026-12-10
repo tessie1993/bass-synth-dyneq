@@ -83,6 +83,29 @@ export function uiAttr(el, k, v) {
   if (el.getAttribute(k) !== s) el.setAttribute(k, s);
 }
 
+// A pane's patch map: bind(id, el, fn) makes fn(patch) run for each Rust patch with that id while el lives.
+export function uiPatchMap(host) {
+  const map = new Map();
+  const fns = new WeakMap();
+  host.onPatches((list) => {
+    list.forEach((p) => {
+      const refs = map.get(p.id);
+      if (!refs) return;
+      refs.forEach((r) => {
+        const el = r.deref();
+        if (el) fns.get(el).get(p.id)(p);
+        else refs.delete(r);
+      });
+    });
+  });
+  return (id, el, fn) => {
+    if (!fns.has(el)) fns.set(el, new Map());
+    fns.get(el).set(id, fn);
+    if (!map.has(id)) map.set(id, new Set());
+    map.get(id).add(new WeakRef(el));
+  };
+}
+
 export function uiBox(el) {
   const b = _uiBoxes.get(el);
   if (b && b.gen === _uiBoxGen && _uiBoxObs) return b;

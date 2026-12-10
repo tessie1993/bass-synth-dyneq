@@ -33,18 +33,33 @@ pub struct ControlView {
     pub ring: [i16; 4],
 }
 
+/// An on/off control: a bool, or a whole-step 0..1 param.
+pub fn two_state(m: &ParamMeta) -> bool {
+    m.kind == Kind::Bool || (m.min == 0.0 && m.max == 1.0 && m.step >= 1.0)
+}
+
+/// A control that shows a whole number or a menu entry.
+pub fn stepped(m: &ParamMeta) -> bool {
+    m.kind != Kind::Bool && (matches!(m.kind, Kind::Int | Kind::Enum) || m.step >= 1.0)
+}
+
+/// The whole number or menu entry a stepped control shows at `v`, `i32::MIN` for any other control.
+pub fn pick_of(m: &ParamMeta, v: f32) -> i32 {
+    if stepped(m) && v.is_finite() {
+        v.round() as i32
+    } else {
+        i32::MIN
+    }
+}
+
 impl ControlView {
     pub fn of(m: &ParamMeta, v: f32, ring: [i16; 4]) -> Self {
         let mut text = String::new();
         ui_law::readout(m, v, Readout::Knob, &mut text);
         ControlView {
             pos: (param_meta::to_norm(m, v) * POS_STEPS).round() as u16,
-            pick: if matches!(m.kind, Kind::Int | Kind::Enum) && v.is_finite() {
-                v.round() as i32
-            } else {
-                i32::MIN
-            },
-            on: m.kind == Kind::Bool && v >= 0.5,
+            pick: pick_of(m, v),
+            on: two_state(m) && v >= 0.5,
             text,
             ring,
         }
@@ -250,7 +265,7 @@ impl ViewProjector {
             }
             self.out.push(']');
         }
-        if m.kind == Kind::Bool && prev.is_none_or(|p| p.on != next.on) {
+        if two_state(m) && prev.is_none_or(|p| p.on != next.on) {
             let _ = write!(self.out, ",\"on\":{}", next.on);
         }
         if next.pick != i32::MIN && prev.is_none_or(|p| p.pick != next.pick) {
@@ -536,6 +551,22 @@ mod tests {
         p.signal_rev("ms0", 3);
         p.signal_text("rec", "0:00.1");
         assert_eq!(p.finish(), "");
+    }
+
+    #[test]
+    fn menus_and_steppers_pick_whole_numbers() {
+        let id = param_ids()
+            .iter()
+            .copied()
+            .find(|&id| meta(id).unwrap().kind == Kind::Enum)
+            .unwrap();
+        assert_eq!(pick_of(meta(id).unwrap(), 2.4), 2);
+        let fine = param_ids()
+            .iter()
+            .map(|&id| meta(id).unwrap())
+            .find(|m| m.kind == Kind::Float && m.step < 1.0)
+            .unwrap();
+        assert_eq!(pick_of(fine, 2.4), i32::MIN);
     }
 
     #[test]
