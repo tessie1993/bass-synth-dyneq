@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, TELE } from './web-audio.js';
+import { PARAM_ID, TELE, NAV, NAV_PAGES, NAV_PAGE_SCREENS, NAV_SCREENS, NAV_GROUPS, NAV_GROUP_LABELS, VIEW_MODES, VIEW_MODE_LABELS, VIEW_MODE_SHORT, navGroupOf, navPress } from './web-audio.js';
 import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -47,25 +47,23 @@ function bootstrapBassSynthApp() {
   brandBadge.appendChild(buildStamp);
   headerEl.appendChild(brandBadge);
 
-  // View Mode Tabs (SPLIT / SYNTH / DYNAMIC EQ)
+  // View mode tabs (the Rust VIEW_MODES), filled once the tables are in; a phone keeps them on the GLOBAL page
   const modeTabs = document.createElement('div');
   modeTabs.className = 'mode-tabs';
-  const tabDefs = [
-    { id: 'split', label: 'SPLIT' },
-    { id: 'synth', label: 'SYNTH' },
-    { id: 'eq', label: 'DYNAMIC EQ', short: 'DYN EQ' },
-  ];
   const tabButtons = {};
-  for (let i = 0; i < tabDefs.length; i++) {
-    const def = tabDefs[i];
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'mode-tab';
-    btn.dataset.view = def.id;
-    btn.textContent = def.label;
-    if (def.short) btn.dataset.short = def.short;
-    modeTabs.appendChild(btn);
-    tabButtons[def.id] = btn;
+  function buildModeTabs() {
+    VIEW_MODES.forEach((id, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mode-tab';
+      btn.dataset.view = id;
+      btn.textContent = VIEW_MODE_LABELS[i];
+      if (VIEW_MODE_SHORT[i] !== VIEW_MODE_LABELS[i]) btn.dataset.short = VIEW_MODE_SHORT[i];
+      // On the GLOBAL page the EQ view is the FX group's DYN EQ page, so the bottom bar follows it
+      btn.addEventListener('click', () => (id === 'eq' && synthUi && synthUi.viewSlot.contains(modeTabs) ? synthUi.setSubTab(id) : setView(id)));
+      modeTabs.appendChild(btn);
+      tabButtons[id] = btn;
+    });
   }
   headerEl.appendChild(modeTabs);
 
@@ -449,59 +447,55 @@ function bootstrapBassSynthApp() {
   headerMoreBtn.addEventListener('click', openHeaderSheet);
   navMoreBtn.addEventListener('click', openHeaderSheet);
 
-  const NAV_GROUPS = [
-    { id: 'sound', label: 'SOUND', tabs: ['osc', 'mix'] },
-    { id: 'mod', label: 'MOD', tabs: ['mod', 'matrix'] },
-    { id: 'fx', label: 'FX', tabs: ['fx', 'eq'] },
-    { id: 'play', label: 'PLAY', tabs: ['seq', 'rec'] },
-    { id: 'global', label: 'GLOBAL', tabs: ['global'] },
-  ];
-  const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) || NAV_GROUPS[0];
-  const lastTabInGroup = {};
-  NAV_GROUPS.forEach((g) => (lastTabInGroup[g.id] = g.tabs[0]));
+  // Bottom-bar groups: which group holds a screen and what a press opens are the Rust engine's (phone_nav.rs)
   const groupBar = document.createElement('nav');
   groupBar.className = 'nav-groups';
   groupBar.setAttribute('aria-label', 'Sections');
-  const groupBtns = {};
-  NAV_GROUPS.forEach((g) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'nav-group-btn';
-    b.dataset.group = g.id;
-    b.textContent = g.label;
-    b.addEventListener('click', () => {
-      if (!synthUi) return;
-      const cur = lastTabInGroup[g.id];
-      const active = b.classList.contains('is-active');
-      synthUi.setSubTab(active && g.tabs.length > 1 ? g.tabs[(g.tabs.indexOf(cur) + 1) % g.tabs.length] : cur);
+  const groupBtns = [];
+  const lastScreen = [];
+  let activeGroup = -1;
+  const screenIndex = (screen) => NAV_SCREENS.indexOf(screen) >>> 0;
+  function buildNavGroups() {
+    NAV_GROUPS.forEach((key, g) => {
+      lastScreen[g] = navPress(g, false, screenIndex(''));
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'nav-group-btn';
+      b.dataset.group = key;
+      b.textContent = NAV_GROUP_LABELS[g];
+      b.addEventListener('click', () => {
+        if (synthUi) synthUi.setSubTab(NAV_SCREENS[navPress(g, g === activeGroup, lastScreen[g])]);
+      });
+      groupBar.appendChild(b);
+      groupBtns.push(b);
     });
-    groupBar.appendChild(b);
-    groupBtns[g.id] = b;
-  });
-  function syncNavGroups(tab) {
-    const g = groupOfTab(tab);
-    lastTabInGroup[g.id] = tab;
-    navHost.dataset.group = g.id;
-    navHost.dataset.multi = g.tabs.length > 1 ? 'true' : 'false';
-    NAV_GROUPS.forEach((o) => {
-      const on = o.id === g.id;
-      groupBtns[o.id].classList.toggle('is-active', on);
-      groupBtns[o.id].setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  function syncNavGroups(screen) {
+    const s = screenIndex(screen);
+    const g = navGroupOf(s);
+    activeGroup = g;
+    lastScreen[g] = s;
+    navHost.dataset.group = NAV_GROUPS[g];
+    navHost.dataset.multi = NAV_SCREENS.filter((_, i) => navGroupOf(i) === g).length > 1 ? 'true' : 'false';
+    groupBtns.forEach((b, o) => {
+      b.classList.toggle('is-active', o === g);
+      b.setAttribute('aria-pressed', o === g ? 'true' : 'false');
     });
     if (synthUi) {
       synthUi.navEl.querySelectorAll('[data-tab]').forEach((b) => {
-        b.dataset.group = groupOfTab(b.dataset.tab).id;
-        b.classList.toggle('is-off-group', !g.tabs.includes(b.dataset.tab));
+        const bg = navGroupOf(screenIndex(b.dataset.tab));
+        b.dataset.group = NAV_GROUPS[bg];
+        b.classList.toggle('is-off-group', bg !== g);
       });
     }
   }
 
   // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
-  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'arp', 'clip', 'eq', 'rec'];
-  const navPage = (tab) => (tab === 'arp' || tab === 'clip' ? 'seq' : tab);
+  // A page's screen: ARP and CLIP are the sequencer screen; '#seq' is the screen itself.
+  const navPage = (tab) => NAV_PAGE_SCREENS[NAV_PAGES.indexOf(tab)] || tab;
   function readNavHash() {
     const h = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
-    return NAV_TABS.includes(h) ? h : '';
+    return NAV_PAGES.includes(h) || NAV_SCREENS.includes(h) ? h : '';
   }
   function writeNavHash(tab, push) {
     if (readNavHash() === tab) return;
@@ -544,9 +538,6 @@ function bootstrapBassSynthApp() {
     }
   }
 
-  Object.keys(tabButtons).forEach((k) => {
-    tabButtons[k].addEventListener('click', () => setView(k));
-  });
 
   // A storage notice holds the badge for a while; its whole text is the badge's tooltip.
   let noticeUntil = 0;
@@ -757,6 +748,8 @@ function bootstrapBassSynthApp() {
     .init(wasmSource)
     .then(() => openDeviceStore(host))
     .then(() => {
+      buildModeTabs();
+      buildNavGroups();
       synthUi = mountSynthUi(synthPane, host);
       eqUi = mountDynamicEqUi(eqPane, host, synthUi.modHooks);
       keyboardUi = mountKeyboardBar(keyboardDock, host, synthUi.modHooks);
@@ -816,6 +809,7 @@ function bootstrapBassSynthApp() {
         },
       };
       navHost.appendChild(synthUi.navEl);
+      navHost.appendChild(synthUi.soundStripEl);
       navHost.appendChild(navMoreBtn);
       navHost.appendChild(groupBar);
       const startTab = readNavHash();
@@ -836,12 +830,18 @@ function bootstrapBassSynthApp() {
         else if (phoneLandscape.matches) h = 0;
         document.documentElement.style.setProperty('--nav-h', h + 'px');
       };
+      // A phone has two tab levels: the view modes sit on the GLOBAL page (Rust NAV.VIEW_MODE_GROUP)
+      const phone = window.matchMedia('(max-width: 599.98px), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)');
       const placeQuick = () => {
+        if (phone.matches) synthUi.viewSlot.appendChild(modeTabs);
+        else headerEl.insertBefore(modeTabs, presetBar.parentNode === headerEl ? presetBar : headerZoom);
         if (phoneLandscape.matches) navHost.insertBefore(quickBar, navHost.firstChild);
-        else headerEl.insertBefore(quickBar, modeTabs);
+        else headerEl.insertBefore(quickBar, phone.matches ? headerZoom : modeTabs);
+        synthUi.viewSlot.dataset.group = NAV_GROUPS[NAV.VIEW_MODE_GROUP];
         syncNavH();
       };
       phoneLandscape.addEventListener('change', placeQuick);
+      phone.addEventListener('change', placeQuick);
       placeQuick();
       window.addEventListener('resize', syncNavH);
       if (typeof ResizeObserver === 'function') new ResizeObserver(syncNavH).observe(groupBar);

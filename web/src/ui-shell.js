@@ -422,7 +422,11 @@ export function mountBook({ id, label, pages }) {
   let cur = Math.max(0, keys.indexOf(bookStore.get(id, keys[0])));
   let target = -1;
   let settle = 0;
-  const persist = () => bookStore.set(id, keys[cur]);
+  const changes = [];
+  const persist = () => {
+    bookStore.set(id, keys[cur]);
+    changes.forEach((fn) => fn(keys[cur]));
+  };
 
   const items = pages.map((p, i) => {
     const page = document.createElement('section');
@@ -543,6 +547,8 @@ export function mountBook({ id, label, pages }) {
       const i = keys.indexOf(key);
       if (i >= 0) go(i, true);
     },
+    current: () => keys[cur],
+    onChange: (fn) => changes.push(fn),
   };
 }
 

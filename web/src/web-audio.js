@@ -79,6 +79,26 @@ export const NOTE_CLASS_NAMES = rustLabels('NOTE_CLASS');
 export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
 // Morphs of an imported wavetable, by Rust morph code (crates/dsp/src/labels.rs WT_MORPH)
 export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
+// Phone navigation and the oscillator page (crates/dsp/src/phone_nav.rs): pages, screens, bottom-bar groups, the
+// SOUND strip, view modes, the oscillator menu, the pitch row and the keyboard bar's labels
+export const NAV = rustIds('NAV');
+export const NAV_PAGES = rustLabels('NAV_PAGE');
+export const NAV_PAGE_LABELS = rustLabels('NAV_PAGE_LABEL');
+export const NAV_PAGE_SCREENS = rustLabels('NAV_PAGE_SCREEN');
+export const NAV_SCREENS = rustLabels('NAV_SCREEN');
+export const NAV_GROUPS = rustLabels('NAV_GROUP');
+export const NAV_GROUP_LABELS = rustLabels('NAV_GROUP_LABEL');
+export const SOUND_STRIP = rustLabels('SOUND_STRIP');
+export const SOUND_STRIP_LABELS = rustLabels('SOUND_STRIP_LABEL');
+export const SOUND_STRIP_NAMES = rustLabels('SOUND_STRIP_NAME');
+export const SOUND_STRIP_SCREENS = rustLabels('SOUND_STRIP_SCREEN');
+export const VIEW_MODES = rustLabels('VIEW_MODE');
+export const VIEW_MODE_LABELS = rustLabels('VIEW_MODE_LABEL');
+export const VIEW_MODE_SHORT = rustLabels('VIEW_MODE_SHORT');
+export const OSC_MENU = rustIds('OSC_MENU');
+export const OSC_MENU_LABELS = rustLabels('OSC_MENU');
+export const PITCH_ROW_LABELS = rustLabels('PITCH_ROW');
+export const KB_BAR_LABELS = rustLabels('KB_BAR');
 
 // { id: { id, min, max, default, step, taper, name, unit, type, log, mod, fxSwitch } }
 export const PARAM_META = {};
@@ -154,6 +174,10 @@ function _aePutUiText(text) {
 
 // Parameter and source addresses (crates/wasm/src/ids.rs, matrix.rs, mod_assign.rs)
 export const oscParam = (osc, k) => _aeEx.param_id_osc(osc, k);
+// Group of a screen (NAV_SCREENS index), the screen a group press opens, and the pitch row's params (Rust phone_nav)
+export const navGroupOf = (screen) => _aeEx.ui_nav_group_of(screen >>> 0);
+export const navPress = (group, active, last) => _aeEx.ui_nav_press(group >>> 0, active ? 1 : 0, last >>> 0);
+export const pitchParam = (osc, k) => _aeEx.ui_pitch_param(osc >>> 0, k >>> 0);
 export const envParam = (env, k) => _aeEx.param_id_env(env, k);
 export const lfoParam = (lfo, k) => _aeEx.param_id_lfo(lfo, k);
 export const lfoExtParam = (lfo, k) => _aeEx.param_id_lfo_ext(lfo, k);

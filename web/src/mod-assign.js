@@ -1056,6 +1056,7 @@ export function createModAssign(opts) {
     sync();
     return {
       el,
+      tab,
       sync,
       tick,
       cellAt,
@@ -1579,5 +1580,6 @@ export function createModAssign(opts) {
     refresh,
     syncBadges,
     viewBand,
+    trayTab: tray.tab,
   };
 }
