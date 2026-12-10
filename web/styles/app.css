@@ -1677,11 +1677,6 @@ input {
   flex: 1 0 auto;
   min-height: 38px;
 }
-@media (max-width: 900px) {
-  .mode-tabs {
-    display: none;
-  }
-}
 .synth-rack[data-subtab="rec"] .s2-panel:not([data-section="rec"]):not([data-section="mod"]),
 .synth-rack:not([data-subtab="rec"]) .s2-panel[data-section="rec"] {
   display: none;
@@ -1764,7 +1759,6 @@ input {
 
 
 /* ===== the reference synth layout: one header row with the tabs, modules side by side, mod row always visible ===== */
-.mode-tabs { display: none; }
 .brand-title { font-size: 13px; letter-spacing: 0.14em; color: var(--ng-ink); }
 .hdr-menu { position: relative; }
 .hdr-menu-btn.is-active { border-color: var(--s2-cyan); color: var(--text-primary); }
@@ -4730,4 +4724,24 @@ body {
 @media (min-width: 1100px) {
   .kb-dock .kb-piano-grp { right: 70px; }
   .kb-dock .kb-keys-outer { margin-right: 184px; }
+}
+
+/* SPLIT / SYNTH / DYNAMIC EQ: the view tabs on every screen */
+.mode-tab[aria-pressed="true"] { color: var(--ng-gold-glint, var(--s2-cyan-bright)); }
+@media (min-width: 1100px) {
+  /* in the free stretch of the keyboard dock's top strip, after the octave group */
+  .mode-tabs { grid-area: 3 / 1 / 4 / -1; justify-self: start; align-self: start; position: relative; z-index: 46; margin: 4px 0 0 270px; height: 34px; box-sizing: border-box; padding: 2px; gap: 2px; }
+  .mode-tab { min-height: 0; height: 28px; padding: 0 10px; font-size: 10px; }
+  /* both panes at their full layout, the EQ below the synth; the workspace scrolls between them */
+  .main-workspace.is-split { display: block; overflow-y: auto; }
+  .main-workspace.is-split > #eq-pane { height: auto; overflow: visible; margin-top: 4px; }
+}
+@media (min-width: 1100px) and (max-width: 1299.98px) {
+  .mode-tab { padding: 0 8px; }
+  .mode-tab[data-short] { font-size: 0; letter-spacing: 0; }
+  .mode-tab[data-short]::before { content: attr(data-short); font-size: 10px; letter-spacing: 0.06em; }
+}
+@media (min-width: 2200px) {
+  .main-workspace.is-split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: stretch; gap: 4px; overflow: hidden; }
+  .main-workspace.is-split > #eq-pane { height: 100%; overflow: auto; margin-top: 0; }
 }

@@ -53,7 +53,7 @@ function bootstrapBassSynthApp() {
   const tabDefs = [
     { id: 'split', label: 'SPLIT' },
     { id: 'synth', label: 'SYNTH' },
-    { id: 'eq', label: 'DYNAMIC EQ' },
+    { id: 'eq', label: 'DYNAMIC EQ', short: 'DYN EQ' },
   ];
   const tabButtons = {};
   for (let i = 0; i < tabDefs.length; i++) {
@@ -63,6 +63,7 @@ function bootstrapBassSynthApp() {
     btn.className = 'mode-tab';
     btn.dataset.view = def.id;
     btn.textContent = def.label;
+    if (def.short) btn.dataset.short = def.short;
     modeTabs.appendChild(btn);
     tabButtons[def.id] = btn;
   }
