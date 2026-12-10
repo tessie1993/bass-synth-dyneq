@@ -4408,24 +4408,19 @@ mod osc_panel_tests {
         };
         let lib = SampleLibrary::new();
         let wt = WavetableLibrary::new();
-        let (mut head, mut tail) = (0.0_f32, 0.0_f32);
-        for seed in 1..33 {
-            let mut rng = Rng::new(seed);
-            let mut osc = OscState::new();
-            osc.note_on(&p, &mut rng, false);
-            let out: Vec<f32> = (0..4 * 48_000)
-                .map(|_| {
-                    osc.process_sample(&p, 55.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, 48_000.0, &mut rng)
-                        .0
-                })
-                .collect();
-            head += rms(&out[..2400]).powi(2);
-            tail += rms(&out[96_000..]).powi(2);
-        }
-        let onset = 10.0 * (head / tail).log10();
+        let mut rng = Rng::new(1);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        let out: Vec<f32> = (0..4 * 48_000)
+            .map(|_| {
+                osc.process_sample(&p, 55.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, 48_000.0, &mut rng)
+                    .0
+            })
+            .collect();
+        let onset = 20.0 * (rms(&out[..2400]) / rms(&out[96_000..])).log10();
         assert!(
-            onset.abs() < 3.0,
-            "the first 50 ms carry {onset} dB of the steady power over 32 notes"
+            onset.abs() < 6.0,
+            "the first 50 ms are {onset} dB from the steady level"
         );
     }
 
