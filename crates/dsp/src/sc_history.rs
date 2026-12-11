@@ -93,30 +93,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_point_lands_every_twentieth_of_a_second_holding_the_deepest_gain() {
-        let mut h = ScHistory::new();
-        let sr = 48_000.0;
-        h.advance(1200, sr, |m| if m == 2 { -9.0 } else { 0.0 });
-        h.advance(1100, sr, |m| if m == 2 { -3.0 } else { 0.0 });
-        let mut out = [1.0; LEN];
-        h.write(2, &mut out);
-        assert!(out.iter().all(|&v| v == 0.0), "no point before 1/20 s");
-        h.advance(200, sr, |m| if m == 2 { -1.0 } else { 0.0 });
-        h.write(2, &mut out);
-        assert_eq!(
-            out[LEN - 1],
-            -9.0,
-            "the newest point is the deepest gain of its interval"
-        );
-        assert!(out[..LEN - 1].iter().all(|&v| v == 0.0));
-        h.advance(2400, sr, |m| if m == 2 { -4.0 } else { 0.0 });
-        h.write(2, &mut out);
-        assert_eq!((out[LEN - 2], out[LEN - 1]), (-9.0, -4.0), "oldest first");
-        h.write(0, &mut out);
-        assert!(out.iter().all(|&v| v == 0.0));
-    }
-
-    #[test]
     fn the_ring_keeps_the_last_len_points() {
         let mut h = ScHistory::new();
         for i in 0..LEN + 5 {

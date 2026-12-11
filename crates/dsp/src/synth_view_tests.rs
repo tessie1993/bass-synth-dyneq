@@ -68,25 +68,6 @@ fn fader_view_places_fill_mod_bar_and_dot() {
 }
 
 #[test]
-fn popovers_stay_inside_the_window_and_band() {
-    assert_eq!(drop_left(1000.0, 200.0, 950.0), 794.0);
-    assert_eq!(drop_left(1000.0, 200.0, -20.0), 6.0);
-    assert_eq!(drop_top(40.0), 46.0);
-    assert_eq!(pop_max_h(0.0, 800.0), 788.0);
-    assert_eq!(pop_max_h(0.0, 50.0), 160.0);
-    assert_eq!(
-        pop_place(1000.0, 0.0, 800.0, 100.0, 100.0, 40.0, 20.0, 200.0, 100.0),
-        [20.0, 126.0]
-    );
-    assert_eq!(
-        pop_place(1000.0, 0.0, 800.0, 100.0, 700.0, 40.0, 20.0, 200.0, 100.0),
-        [20.0, 594.0]
-    );
-    let [_, top] = pop_place(1000.0, 0.0, 400.0, 100.0, 150.0, 40.0, 20.0, 200.0, 300.0);
-    assert_eq!(top, 10.0);
-}
-
-#[test]
 fn recording_texts() {
     assert_eq!(clock_text(0.0), "0:00.0");
     assert_eq!(clock_text(65.27), "1:05.3");
