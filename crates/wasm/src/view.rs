@@ -269,14 +269,16 @@ mod tests {
             core::ptr::copy_nonoverlapping(t.as_ptr(), dst, t.len());
             ui_view_resend();
             let len = ui_view_project(n - head, m, t.len());
-            let got = String::from_utf8(
-                core::slice::from_raw_parts(crate::shell::shell_text_ptr(), len).to_vec(),
-            )
-            .unwrap();
+            let got =
+                String::from_utf8(core::slice::from_raw_parts(crate::shell::shell_text_ptr(), len).to_vec()).unwrap();
             if want != got {
                 let w: Vec<char> = want.chars().collect();
                 let g: Vec<char> = got.chars().collect();
-                let i = w.iter().zip(&g).position(|(a, b)| a != b).unwrap_or(w.len().min(g.len()));
+                let i = w
+                    .iter()
+                    .zip(&g)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(w.len().min(g.len()));
                 let lo = i.saturating_sub(120);
                 panic!(
                     "first diff at char {i} (want {} chars, got {} chars)\nWANT: {:?}\nGOT:  {:?}",

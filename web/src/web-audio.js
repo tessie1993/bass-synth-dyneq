@@ -737,8 +737,20 @@ export class WebAudioHost {
   _onTick(msg) {
     if (msg.sigPatch) this._patchIn(msg.sigPatch);
     this._ticks++;
-    this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
-    this._emit('tick');
+    const tele = msg.telemetry;
+    // A report is the answer to a pull; only a report with new values should ask for another frame. Otherwise
+    // the pull in the page's render loop and the tick it returns keep scheduling each other while idle.
+    let fresh = !!msg.sigPatch || msg.changed.length > 0;
+    if (!fresh) {
+      for (let i = 0; i < tele.length && i < this._telemetry.length; i++) {
+        if (tele[i] !== this._telemetry[i]) {
+          fresh = true;
+          break;
+        }
+      }
+    }
+    this._telemetry.set(tele.subarray(0, this._telemetry.length));
+    if (fresh) this._emit('tick');
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
