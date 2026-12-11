@@ -25,7 +25,7 @@ pub(crate) fn put_text(s: String) -> usize {
     })
 }
 
-fn put_ids(ids: Vec<u32>) -> usize {
+pub(crate) fn put_ids(ids: Vec<u32>) -> usize {
     IDS.with(|t| {
         *t.borrow_mut() = ids;
         t.borrow().len()

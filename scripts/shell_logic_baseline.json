@@ -134,27 +134,14 @@
     "toFixed": 30
   },
   "ui-fx.js": {
-    "Math.abs": 3,
-    "Math.ceil": 3,
-    "Math.max": 15,
-    "Math.min": 20,
-    "Math.round": 16,
-    "num 12": 2,
+    "Math.min": 3,
+    "Math.round": 8,
     "num 2058": 1,
     "num 2059": 1,
-    "num 2082": 1,
-    "num 2164": 4,
-    "num 24": 1,
-    "num 3": 6,
-    "num 32": 3,
-    "num 39": 1,
-    "num 4": 9,
-    "num 5": 1,
-    "num 6": 4,
-    "num 60": 5,
-    "num 66": 1,
-    "num 8": 1,
-    "toFixed": 1
+    "num 2164": 2,
+    "num 3": 1,
+    "num 32": 1,
+    "num 4": 2
   },
   "ui-keyboard.js": {
     "Math.abs": 2,

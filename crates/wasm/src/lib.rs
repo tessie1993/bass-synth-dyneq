@@ -15,6 +15,7 @@ mod curves;
 mod device_store;
 mod env;
 mod formats;
+mod fx_view;
 mod harm_edit;
 mod ids;
 mod keys;

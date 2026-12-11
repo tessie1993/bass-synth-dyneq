@@ -243,7 +243,12 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(named("POINTER", &ov::POINTERS))
         .chain(named("GESTURE", &ov::GESTURES))
         .chain(named("WTE_TEXT", &ov::WTE_TEXTS))
-        .chain(named("ARP_PANE", &crate::seq_text::ARP_PANES));
+        .chain(named("ARP_PANE", &crate::seq_text::ARP_PANES))
+        .chain(named("FX_DRAW", &bass_synth_dsp::fx_view::OPS))
+        .chain([("FX_DRAW", "RECORD", bass_synth_dsp::fx_view::RECORD as u32)])
+        .chain(named("FX_STYLE", &bass_synth_dsp::fx_view::STYLES))
+        .chain(named("FX_DISP", &bass_synth_dsp::fx_view::DISPS))
+        .chain(named("FX_SC_PART", &bass_synth_dsp::fx_view::SC_PARTS));
     use bass_synth_dsp::curve_edit as ce;
     use bass_synth_dsp::matrix as mx;
     let curve = [
@@ -462,6 +467,11 @@ mod tests {
             bass_synth_dsp::osc_panel::ItemState::Active as u32
         );
         assert_eq!(code("DISPLAY_SHAPE", "DOT"), Shape::Dot as u32);
+        assert_eq!(code("FX_DRAW", "RECT"), 5);
+        assert_eq!(code("FX_DRAW", "RECORD"), bass_synth_dsp::fx_view::RECORD as u32);
+        assert_eq!(code("FX_STYLE", "SC_KEY"), bass_synth_dsp::fx_view::Style::ScKey as u32);
+        assert_eq!(code("FX_DISP", "ott"), bass_synth_dsp::fx_view::DISP_OTT);
+        assert_eq!(code("FX_SC_PART", "LISTEN"), 3);
         assert_eq!(code("DISPLAY_STYLE", "ENV_DISABLED"), Style::EnvDisabled as u32);
         assert_eq!(code("DISPLAY_STYLE", "HANDLE_X"), Style::HandleX as u32);
         assert_eq!(code("POINTER", "RESET"), Pointer::Reset as u32);
