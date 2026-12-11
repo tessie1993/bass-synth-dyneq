@@ -34,6 +34,7 @@ export const SC_F = rustIds('SC_F');
 export const READOUT = rustIds('READOUT');
 export const KNOB_TIME = rustIds('KNOB_TIME');
 export const KNOB_FLAG = rustIds('KNOB_FLAG');
+export const VIEW_WATCH = rustIds('VIEW_WATCH');
 export const KNOB_PRESS = rustIds('KNOB_PRESS');
 export const KNOB_MOVE = rustIds('KNOB_MOVE');
 export const KNOB_KEY = rustIds('KNOB_KEY');
@@ -237,6 +238,8 @@ export const faderPos = (id, v) => _aeEx.param_fader_pos(id, v);
 export const faderValue = (id, t) => _aeEx.param_fader_value(id, t);
 export const faderDbPos = (id, db) => _aeEx.param_fader_db_pos(id, db);
 export const eqQFromDrag = (dist) => _aeEx.eq_q_from_drag(dist);
+// Top of the EQ phone pane below a sticky bar (Rust eq_chrome_top); the bar's CSS top goes as text
+export const eqChromeTop = (acc, cssTop, top, h, vh) => _aeEx.eq_chrome_top(acc, _aePutUiText(cssTop), top, h, vh);
 // Lit cells of the header output meter, and its bitmap width (one px per cell)
 export const meterCells = (l, r) => _aeEx.ui_meter_cells(l, r);
 export const meterCellCount = () => _aeEx.ui_meter_cell_count();
@@ -291,11 +294,40 @@ export const rustKnobKey = (key, flags) => {
   return { code: _aeEx.knob_key(len, flags), dir: _aeEx.knob_key_dir(len, flags) };
 };
 export const KNOB_GESTURE = rustIds('KNOB_GESTURE');
+export const EQ_AXIS = rustIds('EQ_AXIS');
 export const knobTargetEnv = (env, field) => _aeEx.knob_target_env(env >>> 0, field >>> 0);
 export const knobTargetLfoRate = (lfo) => _aeEx.knob_target_lfo_rate(lfo >>> 0);
 // Keyboard wheels: WHEEL ids, and where the thumb sits for a reported value (0 top, 1 bottom)
 export const WHEEL = rustIds('WHEEL');
 export const wheelThumb = (wheel, v) => _aeEx.wheel_thumb(wheel >>> 0, Number(v));
+
+// MIX, MATRIX and filter pages (crates/wasm/src/pages_view.rs): readouts, routing rules and control geometry.
+export const PAGE_CONTROL = rustIds('PAGE_CONTROL');
+export const PAGE_PAD = rustIds('PAGE_PAD');
+export const PAGE_GRAPH = rustIds('PAGE_GRAPH');
+export const PAGE_READOUT = rustIds('PAGE_READOUT');
+export const pageLaw = {
+  readout: (kind, v) => _aeUiText(_aeEx.pages_readout(kind >>> 0, Number(v))),
+  filterParam: (f, slot) => _aeEx.pages_filter_param(f >>> 0, slot >>> 0),
+  enableParam: (c) => _aeEx.pages_enable_param(c >>> 0),
+  filterChannel: (f) => _aeEx.pages_filter_channel(f >>> 0),
+  isOn: (v) => _aeEx.pages_is_on(Number(v)) === 1,
+  menuIndex: (v) => _aeEx.pages_menu_index(Number(v)),
+  filterTypeStep: (cur, dir) => _aeEx.pages_filter_type_step(Number(cur), dir | 0),
+  sourceRouteEntry: (v) => _aeEx.pages_source_route_entry(Number(v)),
+  balanceShown: (v) => _aeEx.pages_balance_shown(Number(v)) === 1,
+  filter1RouteEntry: (series, out) => _aeEx.pages_filter1_route_entry(Number(series), Number(out)),
+  splitFeeds: (m, f) => _aeEx.pages_split_feeds(Number(m), f >>> 0) === 1,
+  auxInUse: (aux, out, crv, inv) => _aeEx.pages_aux_in_use(Number(aux), Number(out), Number(crv), Number(inv)) === 1,
+  canvasDpr: (raw) => _aeEx.pages_canvas_dpr(Number(raw)),
+  canvasSide: (rect, dpr, current, axis) => _aeEx.pages_canvas_side(Number(rect), Number(dpr), Number(current), axis >>> 0),
+  faderTick: (id, db) => _aeUiText(_aeEx.pages_fader_tick(id >>> 0, Number(db))),
+  // { pos, text, mod: { bottom, height } | null }; modRange: { lo, hi } or null
+  faderView: (id, v, modRange) =>
+    _aeShellJson(_aeEx.pages_fader_view(id >>> 0, Number(v), modRange ? 1 : 0, modRange ? Number(modRange.lo) : 0, modRange ? Number(modRange.hi) : 0)),
+  // { left, width, thumb, text }
+  sliderView: (id, v) => _aeShellJson(_aeEx.pages_slider_view(id >>> 0, Number(v))),
+};
 
 // The preset browser the Rust side holds (crates/wasm/src/preset_browser.rs): rustPb(op, ...) calls pb_<op>; text
 // goes through its own input buffer and comes back in the shell text buffer.
@@ -459,6 +491,7 @@ export class WebAudioHost {
       history: new Set(),
       view: new Set(),
       tick: new Set(),
+      patch: new Set(),
     };
   }
 
@@ -702,6 +735,7 @@ export class WebAudioHost {
   // Telemetry plus the Rust engine's param report: its snapshot and the ids it says changed. The page keeps the
   // report only to draw it.
   _onTick(msg) {
+    if (msg.patch) this._patchIn(msg.patch);
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
     this._emit('tick');
@@ -857,6 +891,11 @@ export class WebAudioHost {
   // Menu or segmented button of param `id`: the Rust engine gives it entry `index`.
   pickParam(id, index, at = performance.now()) {
     this._input([_aeCall('engine_param_pick', [id >>> 0, index >>> 0])], at);
+  }
+
+  // A wheel notch (deltaY `dy`) over EQ band `band`: the Rust engine steps its Q (engine_eq_q_wheel).
+  eqQWheel(band, dy, at = performance.now()) {
+    this._input([_aeCall('engine_eq_q_wheel', [band >>> 0, Number(dy) || 0])], at);
   }
 
   // Sets param `id` to the number a Rust call returns (a knob law only the Rust engine can evaluate).
@@ -3101,5 +3140,118 @@ export class WebAudioHost {
   // Whole-bus FX rack edit (engine_fx_bus_op): 0 bypass toggle of bus `a`, 1 clear bus `a`, 2 step module `a` (`b` 1 down).
   fxBusOp(op, a = 0, b = 0) {
     return this._edit('engine_fx_bus_op', [op >>> 0, a >>> 0, b >>> 0]);
+  }
+
+  // Floats into input slot `slot` of the FX view laws (crates/wasm/src/fx_view.rs).
+  _fxViewIn(slot, data) {
+    const n = data ? data.length : 0;
+    const p = this._ex.fx_view_in(slot >>> 0, n);
+    if (n) _aeMem(this._ex, Float32Array, p, n).set(data);
+  }
+
+  _fxViewOut(n) {
+    return _aeMem(this._ex, Float32Array, this._ex.fx_view_out_ptr(), n).slice();
+  }
+
+  // FX rack display `disp` (FX_DISP) on a w x h px canvas: FX_DRAW records from the Rust fx_view laws.
+  fxView(disp, w, h, tel) {
+    const ex = this._ex;
+    const vals = this.ruleIds('fx_view_params', disp).map((id) => this.getParam(id));
+    this._fxViewIn(0, vals);
+    for (let part = 0; part < 2; part++) {
+      const n = ex.fx_view_curve(disp, part, w, 1);
+      this._fxViewIn(1 + part, n ? this.fxCurve(ex.fx_view_curve(disp, part, w, 0), n) : null);
+    }
+    const k = ex.fx_view_meter(disp);
+    return this._fxViewOut(ex.fx_view_draw(disp, w, h, tel && k >= 0 ? tel[k] : NaN));
+  }
+
+  // Sidechain preview of rack module `m` in `mode` on a w x h px canvas from telemetry `tel`: FX_DRAW records.
+  fxScView(m, mode, w, h, tel) {
+    const ex = this._ex;
+    const curve = ex.fx_sc_uses_curve(mode >>> 0);
+    this._fxViewIn(1, curve ? this.getScCurve(m) : tel.subarray(ex.fx_sc_tele(m, 3), ex.fx_sc_tele(m, 4)));
+    return this._fxViewOut(ex.fx_sc_view(curve, w, h, tel[ex.fx_sc_tele(m, 2)], tel[ex.fx_sc_tele(m, 1)]));
+  }
+
+  // A pointer at x, y px from the top left of filter `f`'s w x h px display: the Rust engine sets cutoff and
+  // resonance.
+  filterPadInput(f, x, y, w, h, at = performance.now()) {
+    this._input([_aeCall('engine_pages_filter_pad', [f >>> 0, Number(x) || 0, Number(y) || 0, Number(w) || 0, Number(h) || 0])], at);
+  }
+
+  // A gesture (KNOB_GESTURE) on page control `kind` (PAGE_CONTROL) of param `id`: pos px along it (up or right
+  // growing; KEY: the direction), size its length in px. The Rust engine keeps the drag and runs the law.
+  pageControlInput(kind, id, gesture, flags, pos, size, at = performance.now()) {
+    this._input([_aeCall('engine_pages_control', [kind >>> 0, id >>> 0, gesture >>> 0, flags >>> 0, Number(pos) || 0, Number(size) || 0])], at);
+  }
+
+  // Entry `i` of Filter 1's output menu: series into Filter 2, or an output.
+  filter1RouteInput(i, at = performance.now()) {
+    this._input([_aeCall('engine_pages_filter1_route', [i >>> 0])], at);
+  }
+
+  // What the pages read of the Rust engine: 'fed' (filter), 'filter' (PAGE_PAD floats of filter, w, h, dpr, mini,
+  // trace), 'graph' (PAGE_GRAPH floats of slot, w, h), 'curve' ({ d, linear, text } of slot, aux).
+  pageView(kind, ...args) {
+    const a = args.map(Number);
+    if (kind === 'fed') return this._num('engine_pages_filter_fed', a, 0) === 1;
+    if (kind === 'filter') return this._buf('engine_pages_filter_view', a, { out: 'ext' }, null);
+    if (kind === 'graph') return this._buf('engine_pages_out_graph', a, { out: 'ext' }, new Float32Array(0));
+    return this._read(`pagesCurve:${a}`, [_aeCall('engine_pages_curve_view', a, { out: 'text' })], (r) => JSON.parse(_aeText(r[0].data)), null);
+  }
+
+  // Flips whether channel `c` feeds filter `f`, as one undo step.
+  toggleFilterSplit(c, f) {
+    return this._edit('engine_pages_toggle_split', [c >>> 0, f >>> 0]);
+  }
+
+  // Patch API. The Rust engine projects what every control shows after each block (crates/dsp/src/view.rs) and
+  // sends only what changed: fn(list) runs once per frame with that frame's patches, each
+  // { id: <param id>, text?, track?, ptr?: [x1, y1, x2, y2], on?, pick?, ring?: [lo, hi, cur, active] | null }
+  // or { id: '<key>', v? | rev? | text? } for a watch or a signal (convReq, conv, ms0..ms2, rec). Returns an unsubscribe.
+  onPatches(fn) {
+    return this.on('patch', fn);
+  }
+
+  _patchIn(bytes) {
+    this._patches = JSON.parse(_aeText(bytes));
+    requestAnimationFrame(() => {
+      const list = this._patches;
+      this._patches = null;
+      if (list) this._emit('patch', list);
+      if (this._port) this._port.postMessage({ viewAck: true });
+    });
+  }
+
+  // Watch `what` (VIEW_WATCH.TELEMETRY: telemetry value `index`; VIEW_WATCH.OSC: oscillator `index`'s display) under
+  // `key` while `on`: patches with that id come only while watched.
+  watchView(key, what, index, on) {
+    const data = _aeBytes(key);
+    this._call([_aeCall('engine_view_watch', [data.length, what >>> 0, index >>> 0, on ? 1 : 0], { put: [{ to: 'text', data }] })]);
+  }
+
+  // The next patch list carries every control again (a pane was built after the first one).
+  resendView() {
+    this._call([_aeCall('engine_view_resend', [])]);
+  }
+
+  // A step button of param `id` held from page time `at`: the Rust engine steps it by `delta` and repeats while held.
+  holdParam(id, delta, at = performance.now()) {
+    this._input([_aeCall('engine_param_hold', [id >>> 0, Number(delta) || 0])], at);
+  }
+
+  // The whole number or menu entry param `id` shows now (Rust view::pick_of).
+  paramPick(id) {
+    return this._ex.ui_param_pick(id >>> 0, this.getParam(id));
+  }
+
+  // The recorder clock text of `sec` seconds.
+  clockText(sec) {
+    return _aeView('shell_text_ptr', this._ex.ui_clock_text(Number(sec) || 0));
+  }
+
+  holdParamEnd(at = performance.now()) {
+    this._input([_aeCall('engine_param_hold_end', [])], at);
   }
 }

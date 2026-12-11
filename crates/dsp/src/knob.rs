@@ -22,7 +22,7 @@ pub const HOLD_MS: u32 = 520;
 /// A second press within this time resets the value.
 const DOUBLE_TAP_MS: f64 = 280.0;
 /// Pixels of drag for the whole travel, normal and fine (Shift).
-const DRAG_PX: f64 = 140.0;
+pub const DRAG_PX: f64 = 140.0;
 const FINE_DRAG_PX: f64 = 750.0;
 /// Movement that turns a press into a drag, for a mouse or pen and for touch.
 const MOVE_PX: f64 = 4.0;

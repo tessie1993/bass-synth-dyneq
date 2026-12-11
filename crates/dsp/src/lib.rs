@@ -24,6 +24,7 @@ pub mod factory_fx;
 pub mod filter;
 pub mod fx;
 pub mod fx_rack;
+pub mod fx_view;
 #[rustfmt::skip]
 pub mod factory_lfo;
 pub mod asset_ref;
@@ -32,12 +33,14 @@ pub mod key_curves;
 pub mod knob;
 pub mod layout;
 pub mod lfo_edit;
+pub mod lfo_view;
 pub mod math;
 pub mod matrix;
 pub mod mix_route;
 pub mod mixer;
 pub mod mod_dest;
 pub mod mod_link;
+pub mod mod_view;
 pub mod modulation;
 pub mod multisample;
 pub mod notice;
@@ -70,10 +73,12 @@ pub mod seqlog;
 pub mod sidechain;
 pub mod smooth;
 pub mod spectral;
+pub mod synth_view;
 pub mod telemetry;
 pub mod tool_table;
 pub mod tuning;
 pub mod ui_law;
+pub mod view;
 pub mod wavetable;
 pub mod wt_doc;
 #[rustfmt::skip]
@@ -948,6 +953,10 @@ pub struct BassSynthEngine {
     /// VELO and NOTE response curves, and the gestures of the curve editors.
     pub key_curves: key_curves::KeyCurves,
     curve_edit: curve_edit::CurveEdit,
+    lfo_ptr: lfo_view::LfoPointer,
+    lfo_watch: [lfo_view::LfoWatch; lfo_view::WATCH_SLOTS],
+    lfo_live_sent: Vec<f32>,
+    mod_depth: mod_view::DepthDrag,
     arp_graph: arp_graph::ArpGraph,
     auditions: audition::Auditions,
     pub clip: Clip,
@@ -1012,6 +1021,8 @@ pub struct BassSynthEngine {
     pub lfo_tails: [modulation::LfoTail; NUM_LFOS],
     pub env_vis: [f32; NUM_ENVS],
     pub active_preset: usize,
+    /// The ENV panel's graph view (`synth_view::EnvView`).
+    pub env_view: synth_view::EnvView,
     pub current_step: usize,
     pub preview: preview::Preview,
     pub notices: notice::ParamNotices,
@@ -1083,6 +1094,10 @@ impl BassSynthEngine {
             kb: keyboard::Keyboard::default(),
             key_curves: key_curves::KeyCurves::default(),
             curve_edit: curve_edit::CurveEdit::default(),
+            lfo_ptr: lfo_view::LfoPointer::default(),
+            lfo_watch: [lfo_view::LfoWatch::default(); lfo_view::WATCH_SLOTS],
+            lfo_live_sent: Vec::new(),
+            mod_depth: mod_view::DepthDrag::default(),
             arp_graph: arp_graph::ArpGraph::default(),
             auditions: audition::Auditions::default(),
             clip_rec: clip_rec::ClipRec::default(),
@@ -1129,6 +1144,7 @@ impl BassSynthEngine {
             lfo_tails: [modulation::LfoTail::default(); NUM_LFOS],
             env_vis: [0.0; NUM_ENVS],
             active_preset: 0,
+            env_view: synth_view::EnvView::default(),
             current_step: 0,
             preview: preview::Preview::default(),
             notices: notice::ParamNotices::default(),

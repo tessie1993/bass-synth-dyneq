@@ -58,6 +58,61 @@ function uiReadTheme() {
 
 export const UI_THEME = uiReadTheme();
 
+// An element's size as layout last left it, kept by one ResizeObserver (created first, so it is told before any
+// painter's own observer). A painter reads it instead of the DOM, so it never forces a document layout mid-frame;
+// width 0 means hidden. A window resize (or zoom) measures each element once more on its next read.
+const _uiBoxes = new WeakMap();
+let _uiBoxGen = 0;
+const _uiBoxMeasure = (el) => {
+  const r = el.getBoundingClientRect();
+  const b = { width: r.width, height: r.height, clientWidth: el.clientWidth, clientHeight: el.clientHeight, gen: _uiBoxGen };
+  _uiBoxes.set(el, b);
+  return b;
+};
+const _uiBoxObs = typeof ResizeObserver === 'function' ? new ResizeObserver((list) => list.forEach((e) => _uiBoxMeasure(e.target))) : null;
+if (typeof window !== 'undefined') window.addEventListener('resize', () => _uiBoxGen++);
+// Writes that touch a node only when what it shows changes: an equal write still invalidates its style and layout
+export function uiText(el, s) {
+  if (el.textContent !== s) el.textContent = s;
+}
+export function uiHidden(el, h) {
+  if (el.hidden !== h) el.hidden = h;
+}
+export function uiAttr(el, k, v) {
+  const s = String(v);
+  if (el.getAttribute(k) !== s) el.setAttribute(k, s);
+}
+
+// A pane's patch map: bind(id, el, fn) makes fn(patch) run for each Rust patch with that id while el lives.
+export function uiPatchMap(host) {
+  const map = new Map();
+  const fns = new WeakMap();
+  host.onPatches((list) => {
+    list.forEach((p) => {
+      const refs = map.get(p.id);
+      if (!refs) return;
+      refs.forEach((r) => {
+        const el = r.deref();
+        if (el) fns.get(el).get(p.id)(p);
+        else refs.delete(r);
+      });
+    });
+  });
+  return (id, el, fn) => {
+    if (!fns.has(el)) fns.set(el, new Map());
+    fns.get(el).set(id, fn);
+    if (!map.has(id)) map.set(id, new Set());
+    map.get(id).add(new WeakRef(el));
+  };
+}
+
+export function uiBox(el) {
+  const b = _uiBoxes.get(el);
+  if (b && b.gen === _uiBoxGen && _uiBoxObs) return b;
+  if (!b && _uiBoxObs) _uiBoxObs.observe(el);
+  return _uiBoxMeasure(el);
+}
+
 const _uiTintCache = new Map();
 
 // rgba() string for a theme hex colour at alpha a; cached, so safe inside draw loops

@@ -15,7 +15,7 @@ import {
 } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { LFO_OP, knobTargetLfoRate } from './web-audio.js';
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiBox, uiText, uiHidden } from './ui-theme.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';
 import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
 import { attachResize } from './ui-resize.js';
@@ -189,8 +189,8 @@ export function mountLfoPanel(kit) {
   function syncTabs() {
     const a = host.lfoAssignments();
     tabs.forEach((b, l) => {
-      b.hidden = l >= a.visible && l !== S.lfo;
-      b.textContent = `LFO ${l + 1}` + (a.counts[l] ? ` (${a.counts[l]})` : '');
+      uiHidden(b, l >= a.visible && l !== S.lfo);
+      uiText(b, `LFO ${l + 1}` + (a.counts[l] ? ` (${a.counts[l]})` : ''));
     });
   }
 
@@ -497,7 +497,7 @@ export function mountLfoPanel(kit) {
     const base = document.createElement('canvas');
     let baseView = null;
     function draw(liveOnly) {
-      const r = canvas.getBoundingClientRect();
+      const r = uiBox(canvas);
       if (r.width < 2 || r.height < 2) {
         painted = null;
         return;
@@ -947,7 +947,7 @@ export function mountLfoPanel(kit) {
       busDrop.x = show ? host.lfoNextBusParam(S.lfo, 0) : 0;
       busDrop.y = show ? host.lfoNextBusParam(S.lfo, 1) : 0;
       [busDrop.x, busDrop.y].forEach((id, axis) => {
-        btns[axis].hidden = !id;
+        uiHidden(btns[axis], !id);
         btns[axis].dataset.paramId = String(id);
         btns[axis].classList.toggle('is-mod-dest', !!id);
       });
@@ -1042,7 +1042,7 @@ export function mountLfoPanel(kit) {
       if (!view) return;
       const list = allShapes();
       const idx = currentShapeIndex(list);
-      shapeBtn.textContent = idx >= 0 ? list[idx].name : 'Custom';
+      uiText(shapeBtn, idx >= 0 ? list[idx].name : 'Custom');
       dir.value = String(Math.round(host.getParam(lfoAuxParam(S.lfo, 0))));
       gx.value = String(view.gridX);
       gy.value = String(view.gridY);
@@ -1271,7 +1271,7 @@ export function mountLfoPanel(kit) {
       unitBtns[1].classList.toggle('is-active', !bpm);
       unitBtns[0].setAttribute('aria-pressed', bpm ? 'true' : 'false');
       unitBtns[1].setAttribute('aria-pressed', bpm ? 'false' : 'true');
-      rateSync.el.hidden = !bpm;
+      uiHidden(rateSync.el, !bpm);
       rateKnob.el.hidden = bpm;
       const opts = Math.round(host.getParam(1790 + l));
       optBtns.forEach((b, i) => {
@@ -1282,15 +1282,15 @@ export function mountLfoPanel(kit) {
       });
       x10.hidden = bpm;
       const timed = bpm && host.getParam(3722 + 4 * l) >= 0.5;
-      timeSync.hidden = !bpm;
+      uiHidden(timeSync, !bpm);
       timeKnobs.forEach(([ms, div]) => {
         ms.el.hidden = timed;
-        div.el.hidden = !timed;
+        uiHidden(div.el, !timed);
       });
       x10.classList.toggle('is-active', !!(opts & 4));
       x10.setAttribute('aria-pressed', opts & 4 ? 'true' : 'false');
       syncRateMenu();
-      shView.hidden = type !== 3;
+      uiHidden(shView, type !== 3);
       shView.value = String(Math.round(host.getParam(lfoAuxParam(l, 7))));
       // PHASE has no effect on the chaos types and is hidden for S&H
       phaseKnob.el.classList.toggle('lfo2-dim', type === 1 || type === 2);
@@ -1339,7 +1339,7 @@ export function mountLfoPanel(kit) {
       syncShared();
       painted = null;
     }
-    if (card.offsetParent !== null) drawAll(!!telemetry);
+    if (uiBox(card).width) drawAll(!!telemetry);
     else painted = null;
   }
 

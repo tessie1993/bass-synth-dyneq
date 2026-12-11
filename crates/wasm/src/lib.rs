@@ -15,6 +15,7 @@ mod curves;
 mod device_store;
 mod env;
 mod formats;
+mod fx_view;
 mod harm_edit;
 mod ids;
 mod keys;
@@ -26,6 +27,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod pages_view;
 mod param_input;
 mod phone_nav;
 mod preset_browser;
@@ -57,6 +59,7 @@ mod seq_text;
 
 mod history;
 mod snapshot;
+mod view;
 mod views;
 
 #[cfg(feature = "rec")]
@@ -98,6 +101,8 @@ pub struct WasmHost {
     seq_log: Vec<f32>,
     osc_displays: [bass_synth_dsp::osc_view::OscDisplay; 3],
     osc_gesture: u32,
+    view: bass_synth_dsp::view::ViewProjector,
+    view_text: String,
 }
 
 #[no_mangle]
@@ -125,6 +130,8 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         seq_log: vec![0.0; SEQ_LOG_FLOATS],
         osc_displays: std::array::from_fn(bass_synth_dsp::osc_view::OscDisplay::for_osc),
         osc_gesture: 0,
+        view: bass_synth_dsp::view::ViewProjector::new(),
+        view_text: String::new(),
     });
     Box::into_raw(host)
 }
@@ -156,12 +163,6 @@ pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
 /// Sets param `id` now, with the telemetry it moves.
 pub(crate) fn set_param(host: &mut WasmHost, id: u32, val: f32) {
     host.engine.set_param_reporting(id, val, &mut host.telemetry);
-}
-
-/// Counts `frames` rendered samples: 1 when the worklet's next report to the page is due (`report_due`).
-#[no_mangle]
-pub unsafe extern "C" fn engine_report_due(ptr: *mut WasmHost, frames: usize) -> u32 {
-    (*ptr).engine.report_due(frames) as u32
 }
 
 /// Sample the block about to render starts at (the worklet's `currentFrame`).

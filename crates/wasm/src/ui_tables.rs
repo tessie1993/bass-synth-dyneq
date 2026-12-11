@@ -243,7 +243,12 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(named("POINTER", &ov::POINTERS))
         .chain(named("GESTURE", &ov::GESTURES))
         .chain(named("WTE_TEXT", &ov::WTE_TEXTS))
-        .chain(named("ARP_PANE", &crate::seq_text::ARP_PANES));
+        .chain(named("ARP_PANE", &crate::seq_text::ARP_PANES))
+        .chain(named("FX_DRAW", &bass_synth_dsp::fx_view::OPS))
+        .chain([("FX_DRAW", "RECORD", bass_synth_dsp::fx_view::RECORD as u32)])
+        .chain(named("FX_STYLE", &bass_synth_dsp::fx_view::STYLES))
+        .chain(named("FX_DISP", &bass_synth_dsp::fx_view::DISPS))
+        .chain(named("FX_SC_PART", &bass_synth_dsp::fx_view::SC_PARTS));
     use bass_synth_dsp::curve_edit as ce;
     use bass_synth_dsp::matrix as mx;
     let curve = [
@@ -273,6 +278,12 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("WHEEL", "PITCH", crate::knob::WHEEL_PITCH),
             ("WHEEL", "MOD", crate::knob::WHEEL_MOD),
         ])
+        .chain([
+            ("EQ_AXIS", "GAIN", bass_synth_dsp::eq_view::AXIS_GAIN),
+            ("EQ_AXIS", "SPEC", bass_synth_dsp::eq_view::AXIS_SPEC),
+            ("EQ_AXIS", "FREQ_GRID", bass_synth_dsp::eq_view::AXIS_FREQ_GRID),
+            ("EQ_AXIS", "FREQ_LABEL", bass_synth_dsp::eq_view::AXIS_FREQ_LABEL),
+        ])
         .chain(crate::snapshot::HEAD_FIELDS.iter().map(|&(n, i)| ("SNAP", n, i as u32)))
         .chain([("SNAP", "HEAD", crate::snapshot::SNAP_HEAD as u32)])
         .chain([
@@ -282,6 +293,8 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("KNOB_FLAG", "secondary", kb::FLAG_SECONDARY),
             ("KNOB_FLAG", "typed", kb::FLAG_TYPED),
             ("KNOB_TIME", "HOLD_MS", kb::HOLD_MS),
+            ("VIEW_WATCH", "TELEMETRY", crate::view::WATCH_TELEMETRY),
+            ("VIEW_WATCH", "OSC", crate::view::WATCH_OSC),
         ]);
     use bass_synth_dsp::ui_law::Readout;
     let readout = [
@@ -324,6 +337,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(knob)
         .chain(readout)
         .chain(clip_rec)
+        .chain(crate::pages_view::page_ids())
         .collect()
 }
 
@@ -459,6 +473,11 @@ mod tests {
             bass_synth_dsp::osc_panel::ItemState::Active as u32
         );
         assert_eq!(code("DISPLAY_SHAPE", "DOT"), Shape::Dot as u32);
+        assert_eq!(code("FX_DRAW", "RECT"), 5);
+        assert_eq!(code("FX_DRAW", "RECORD"), bass_synth_dsp::fx_view::RECORD as u32);
+        assert_eq!(code("FX_STYLE", "SC_KEY"), bass_synth_dsp::fx_view::Style::ScKey as u32);
+        assert_eq!(code("FX_DISP", "ott"), bass_synth_dsp::fx_view::DISP_OTT);
+        assert_eq!(code("FX_SC_PART", "LISTEN"), 3);
         assert_eq!(code("DISPLAY_STYLE", "ENV_DISABLED"), Style::EnvDisabled as u32);
         assert_eq!(code("DISPLAY_STYLE", "HANDLE_X"), Style::HandleX as u32);
         assert_eq!(code("POINTER", "RESET"), Pointer::Reset as u32);
@@ -472,10 +491,12 @@ mod tests {
         assert_eq!(code("KNOB_GESTURE", "KEY"), bass_synth_dsp::knob::GESTURE_KEY);
         assert_eq!(code("KNOB_GESTURE", "PRESS"), bass_synth_dsp::knob::GESTURE_PRESS);
         assert_eq!(code("WHEEL", "MOD"), crate::knob::WHEEL_MOD);
+        assert_eq!(code("EQ_AXIS", "FREQ_LABEL"), bass_synth_dsp::eq_view::AXIS_FREQ_LABEL);
         assert_eq!(code("SNAP", "UNDO"), crate::snapshot::H_UNDO as u32);
         assert_eq!(code("SNAP", "HEAD"), crate::snapshot::SNAP_HEAD as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
         assert_eq!(code("KNOB_TIME", "HOLD_MS"), 520);
+        assert_eq!(code("VIEW_WATCH", "OSC"), crate::view::WATCH_OSC);
         assert_eq!(code("READOUT", "LEVEL"), bass_synth_dsp::ui_law::Readout::Level as u32);
     }
 
