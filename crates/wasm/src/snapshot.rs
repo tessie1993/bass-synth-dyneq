@@ -109,6 +109,12 @@ pub extern "C" fn engine_params_snapshot_ptr(_ptr: *const WasmHost) -> *const f3
     BUF.with(|b| b.borrow().as_ptr())
 }
 
+/// Head length of the param snapshot: the SNAP fields come first, then one value per param id.
+#[no_mangle]
+pub extern "C" fn ui_snap_head() -> usize {
+    SNAP_HEAD
+}
+
 /// After `engine_params_snapshot`: the ids whose value differs from the snapshot this was last called after (every
 /// id the first time), ascending, at `engine_params_changed_ptr`; returns the count. The page draws these.
 #[no_mangle]

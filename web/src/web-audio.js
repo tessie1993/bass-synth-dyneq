@@ -735,7 +735,7 @@ export class WebAudioHost {
   // Telemetry plus the Rust engine's param report: its snapshot and the ids it says changed. The page keeps the
   // report only to draw it.
   _onTick(msg) {
-    if (msg.patch) this._patchIn(msg.patch);
+    if (msg.sigPatch) this._patchIn(msg.sigPatch);
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
     this._emit('tick');
@@ -745,6 +745,7 @@ export class WebAudioHost {
     this._lfoTraces = msg.lfoTraces;
     const was = this._snap;
     this._snap = msg.snap;
+    this._viewProject();
     const head = (k) => (was.length ? was[k] : -1);
     const moved = (k) => head(k) !== this._snap[k];
     const ids = Array.from(msg.changed);
@@ -3206,8 +3207,8 @@ export class WebAudioHost {
     return this._edit('engine_pages_toggle_split', [c >>> 0, f >>> 0]);
   }
 
-  // Patch API. The Rust engine projects what every control shows after each block (crates/dsp/src/view.rs) and
-  // sends only what changed: fn(list) runs once per frame with that frame's patches, each
+  // Patch API. Rust projects what every control shows (crates/dsp/src/view.rs) from the engine's param report
+  // and sends only what changed: fn(list) runs once per frame with that frame's patches, each
   // { id: <param id>, text?, track?, ptr?: [x1, y1, x2, y2], on?, pick?, ring?: [lo, hi, cur, active] | null }
   // or { id: '<key>', v? | rev? | text? } for a watch or a signal (convReq, conv, ms0..ms2, rec). Returns an unsubscribe.
   onPatches(fn) {
@@ -3215,25 +3216,54 @@ export class WebAudioHost {
   }
 
   _patchIn(bytes) {
-    this._patches = JSON.parse(_aeText(bytes));
+    this._queuePatches(JSON.parse(_aeText(bytes)));
+  }
+
+  // Patch lists wait for the next frame and go out as one list, so none is lost when two arrive in a turn.
+  _queuePatches(list) {
+    if (!list || !list.length) return;
+    this._patchQueue = this._patchQueue ? this._patchQueue.concat(list) : list;
+    if (this._patchQueued) return;
+    this._patchQueued = true;
     requestAnimationFrame(() => {
-      const list = this._patches;
-      this._patches = null;
-      if (list) this._emit('patch', list);
-      if (this._port) this._port.postMessage({ viewAck: true });
+      this._patchQueued = false;
+      const all = this._patchQueue;
+      this._patchQueue = null;
+      if (all) this._emit('patch', all);
     });
+  }
+
+  // Projects the controls the engine last reported, in the page's own wasm instance (no engine there): the
+  // audio thread never runs this.
+  _viewProject() {
+    const ex = this._ex;
+    if (!ex || !this._snap.length) return;
+    const snap = this._snap.subarray(ex.ui_snap_head());
+    _aeMem(ex, Float32Array, ex.ui_view_params_in(snap.length), snap.length).set(snap);
+    const mods = this._modView || new Float32Array(0);
+    _aeMem(ex, Float32Array, ex.ui_view_mods_in(mods.length), mods.length).set(mods);
+    const tele = this._telemetry;
+    _aeMem(ex, Float32Array, ex.ui_view_telemetry_in(tele.length), tele.length).set(tele);
+    const n = ex.ui_view_project(snap.length, mods.length, tele.length);
+    if (n) this._queuePatches(JSON.parse(_aeText(_aeMem(ex, Uint8Array, ex.shell_text_ptr(), n))));
   }
 
   // Watch `what` (VIEW_WATCH.TELEMETRY: telemetry value `index`; VIEW_WATCH.OSC: oscillator `index`'s display) under
   // `key` while `on`: patches with that id come only while watched.
   watchView(key, what, index, on) {
-    const data = _aeBytes(key);
-    this._call([_aeCall('engine_view_watch', [data.length, what >>> 0, index >>> 0, on ? 1 : 0], { put: [{ to: 'text', data }] })]);
+    const len = _aePutUiText(key);
+    this._ex.ui_view_watch(len, what >>> 0, index >>> 0, on ? 1 : 0);
+  }
+
+  // Asks the worklet for this frame's report (telemetry, param snapshot, signals). The page draws its own frame
+  // and the audio thread only answers it: no projection runs there.
+  pullView() {
+    if (this._port) this._port.postMessage({ pull: true });
   }
 
   // The next patch list carries every control again (a pane was built after the first one).
   resendView() {
-    this._call([_aeCall('engine_view_resend', [])]);
+    this._ex.ui_view_resend();
   }
 
   // A step button of param `id` held from page time `at`: the Rust engine steps it by `delta` and repeats while held.

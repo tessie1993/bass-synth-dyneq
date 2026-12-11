@@ -864,6 +864,7 @@ function bootstrapBassSynthApp() {
       const renderLoop = () => {
         rafId = 0;
         if (document.hidden) return;
+        host.pullView();
         const telemetry = host.getTelemetry();
         if (synthUi && currentView !== 'eq') synthUi.renderFrame(telemetry);
         if (eqUi && currentView !== 'synth') eqUi.renderFrame(telemetry);
@@ -887,7 +888,10 @@ function bootstrapBassSynthApp() {
       rafId = 0;
       host.on('tick', frameSoon);
       // The header meter is on screen while the page is: its level drives the frames while sound plays
-      const watchMeter = () => host.watchView('outMeter', VIEW_WATCH.TELEMETRY, TELE.meterOutL, !document.hidden);
+      const watchMeter = () => {
+        host.watchView('outMeter', VIEW_WATCH.TELEMETRY, TELE.meterOutL, !document.hidden);
+        if (!document.hidden) frameSoon();
+      };
       document.addEventListener('visibilitychange', watchMeter);
       watchMeter();
       frameSoon();
