@@ -2,7 +2,7 @@
 //! resonances on harmonic input, aliasing of SATURATION and ANALOG, auto EQ readiness, keyed SEPARATE, the
 //! Logarithmic transfer law and the Auto (opto) release.
 
-use super::auto_eq::{bin_freq, AutoEqAnalyzer, SPEC_BINS};
+use super::auto_eq::{bin_freq, AutoEqAnalyzer, LOW_SPLIT_HZ, LO_FRAME, SPEC_BINS};
 use super::detector::{map_level_to_dynamic_gain, TransferShape, TRANSFER_RANGE_DB};
 use super::filters::{design_biquad, BiquadState, EqFilterType};
 use super::*;
@@ -241,6 +241,71 @@ fn auto_eq_actions_that_are_not_ready_change_nothing() {
     eq.sc_src[6] = 9;
     assert!(eq.auto_eq_ready(AUTO_SEPARATE));
     assert!(eq.trigger_auto_eq(AUTO_EQUALIZE));
+}
+
+#[test]
+fn equalize_clears_the_detector_state_separate_left_behind() {
+    let mut eq = quiet_eq(48_000.0);
+    with_target(&mut eq);
+    eq.sc_src[6] = 9;
+    assert!(eq.trigger_auto_eq(AUTO_SEPARATE));
+    assert_eq!(eq.separate_key(), 9);
+    assert!(eq
+        .params
+        .bands
+        .iter()
+        .any(|b| b.dynamics.shape == TransferShape::Logarithmic));
+
+    assert!(eq.trigger_auto_eq(AUTO_EQUALIZE));
+    assert_eq!(eq.separate_key(), 0, "EQUALIZE must not keep the competing-source key");
+    assert!(
+        eq.params
+            .bands
+            .iter()
+            .all(|b| b.dynamics.shape != TransferShape::Logarithmic),
+        "EQUALIZE must not keep SEPARATE's transfer shape"
+    );
+}
+
+#[test]
+fn bands_the_solver_leaves_unused_lose_their_sidechain_key() {
+    let mut eq = quiet_eq(48_000.0);
+    with_target(&mut eq);
+    eq.analyzer.max_bands = 1;
+    for i in 0..NUM_EQ_BANDS {
+        eq.sc_src[i] = 9;
+        eq.sc_level[i] = true;
+    }
+    assert!(eq.trigger_auto_eq(AUTO_EQUALIZE));
+    let unused: Vec<usize> = (0..NUM_EQ_BANDS).filter(|&i| !eq.params.bands[i].enabled).collect();
+    assert!(!unused.is_empty(), "one solved band leaves the rest unused");
+    for i in unused {
+        assert_eq!(eq.sc_src[i], 0, "band {i} keeps a stale key");
+        assert!(!eq.sc_level[i], "band {i} keeps a stale sidechain level flag");
+    }
+}
+
+#[test]
+fn a_short_reference_clip_does_not_read_its_bass_too_quiet() {
+    let sr = 48_000.0;
+    let span = 16 * LO_FRAME;
+    let sig = |n: usize| saw(80.0, sr, n);
+    let short_pcm: Vec<f32> = (0..span + 128).map(sig).collect();
+    let long_pcm: Vec<f32> = (0..4 * span).map(sig).collect();
+    let mut short = AutoEqAnalyzer::new(sr);
+    short.analyze_external_source_pcm(&short_pcm);
+    let mut long = AutoEqAnalyzer::new(sr);
+    long.analyze_external_source_pcm(&long_pcm);
+    assert!(short.source_has_data && long.source_has_data);
+    let split = (0..SPEC_BINS).find(|&i| bin_freq(i) >= LOW_SPLIT_HZ).unwrap();
+    for i in 0..split {
+        assert!(
+            long.source_db[i] - short.source_db[i] < 6.0,
+            "low bin {i}: short {} vs long {}",
+            short.source_db[i],
+            long.source_db[i]
+        );
+    }
 }
 
 #[test]

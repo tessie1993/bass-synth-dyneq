@@ -377,18 +377,30 @@ impl AutoEqAnalyzer {
         };
         let mut accum = [0.0_f32; SPEC_BINS];
         let mut count = 0u32;
+        let mut low_count = 0u32;
         for (n, &x) in pcm.iter().enumerate() {
+            let low_ready = n + 1 >= spec.low_span();
             if spec.push(x, true) && n + 1 >= warm {
-                for (a, &b) in accum.iter_mut().zip(&spec.bins) {
-                    *a += b;
+                for (b, (a, &v)) in accum.iter_mut().zip(&spec.bins).enumerate() {
+                    // The decimated low-band ring starts at zeros. Until it holds signal, only the high
+                    // frames are meaningful: averaging the early low frames reads the bass too quiet.
+                    if b >= spec.split || low_ready {
+                        *a += v;
+                    }
                 }
                 count += 1;
+                if low_ready {
+                    low_count += 1;
+                }
             }
         }
         if count > 0 {
-            let inv = 1.0 / count as f32;
             for b in 0..SPEC_BINS {
-                self.source_db[b] = accum[b] * inv;
+                if b >= spec.split {
+                    self.source_db[b] = accum[b] / count as f32;
+                } else if low_count > 0 {
+                    self.source_db[b] = accum[b] / low_count as f32;
+                }
             }
             self.source_has_data = true;
             self.analyzing_source = false;

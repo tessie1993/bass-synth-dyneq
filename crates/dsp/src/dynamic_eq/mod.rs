@@ -536,17 +536,26 @@ impl DynamicEq {
                 } else {
                     detector::DetectorMode::Filtered
                 };
-                if action == AUTO_SEPARATE {
-                    b.dynamics.shape = detector::TransferShape::Logarithmic;
-                    b.dynamics.input_tap = false;
-                    self.sc_src[i] = key;
-                } else if action == AUTO_REMOVE_RESONANCES {
-                    self.sc_src[i] = 0;
+                match action {
+                    AUTO_SEPARATE => {
+                        b.dynamics.shape = detector::TransferShape::Logarithmic;
+                        b.dynamics.input_tap = false;
+                        self.sc_src[i] = key;
+                    }
+                    AUTO_EQUALIZE => {
+                        // Undo the detector configuration SEPARATE left on these bands.
+                        b.dynamics.shape = detector::TransferShape::Squared;
+                        b.dynamics.input_tap = false;
+                        self.sc_src[i] = 0;
+                    }
+                    _ => self.sc_src[i] = 0,
                 }
             } else {
                 b.enabled = false;
                 b.gain_db = 0.0;
                 b.dynamics.dynamic_gain_db = 0.0;
+                self.sc_src[i] = 0;
+                self.sc_level[i] = false;
             }
         }
         self.refresh_eq_curves();

@@ -296,14 +296,20 @@ impl ClipSlot {
                 t
             }
         };
+        let lane_ticks: Vec<i32> = self.lanes.iter().map(|p| at(p.tick as i32)).collect();
+        // Lane ticks are u8: a long clip can wrap one past 255, which would silently move it. Refuse the
+        // whole operation rather than place a point on the wrong tick.
+        if lane_ticks.iter().any(|&t| t < 0 || t > u8::MAX as i32) {
+            return false;
+        }
         let notes: Vec<SlotNote> = self
             .notes
             .iter()
             .map(|n| SlotNote::new(at(n.s as i32), n.l as i32, n.p as i32, n.v as i32, n.m))
             .collect();
         self.set_notes(&notes);
-        for p in self.lanes.iter_mut() {
-            p.tick = at(p.tick as i32) as u8;
+        for (p, &t) in self.lanes.iter_mut().zip(&lane_ticks) {
+            p.tick = t as u8;
         }
         self.lanes = sorted_lanes(&self.lanes);
         self.set[CLIP_LOOP_START_AT] = start16 as f32;
@@ -1383,6 +1389,15 @@ mod tests {
         b.active_clip_mut().set_notes(&[SlotNote::new(0, 1, 30, 8, false)]);
         assert!(b.wrap_clip(0, 4, 16));
         assert_eq!(b.active_clip().notes[0].s, 24);
+    }
+
+    #[test]
+    fn wrap_refuses_to_move_a_lane_point_past_a_byte_tick() {
+        let mut c = ClipSlot::default();
+        assert!(c.set_lane(0, &[(0, 64)]));
+        assert!(!c.wrap(0, 1, 256), "a 16-bar clip would wrap the point to tick 254");
+        assert_eq!(c.lane_points(0)[0].tick, 0, "a refused wrap changes nothing");
+        assert_eq!(c.set[CLIP_LENGTH_AT], 0.0);
     }
 
     #[test]
