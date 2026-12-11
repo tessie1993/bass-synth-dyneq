@@ -278,6 +278,12 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("WHEEL", "PITCH", crate::knob::WHEEL_PITCH),
             ("WHEEL", "MOD", crate::knob::WHEEL_MOD),
         ])
+        .chain([
+            ("EQ_AXIS", "GAIN", bass_synth_dsp::eq_view::AXIS_GAIN),
+            ("EQ_AXIS", "SPEC", bass_synth_dsp::eq_view::AXIS_SPEC),
+            ("EQ_AXIS", "FREQ_GRID", bass_synth_dsp::eq_view::AXIS_FREQ_GRID),
+            ("EQ_AXIS", "FREQ_LABEL", bass_synth_dsp::eq_view::AXIS_FREQ_LABEL),
+        ])
         .chain(crate::snapshot::HEAD_FIELDS.iter().map(|&(n, i)| ("SNAP", n, i as u32)))
         .chain([("SNAP", "HEAD", crate::snapshot::SNAP_HEAD as u32)])
         .chain([
@@ -485,6 +491,7 @@ mod tests {
         assert_eq!(code("KNOB_GESTURE", "KEY"), bass_synth_dsp::knob::GESTURE_KEY);
         assert_eq!(code("KNOB_GESTURE", "PRESS"), bass_synth_dsp::knob::GESTURE_PRESS);
         assert_eq!(code("WHEEL", "MOD"), crate::knob::WHEEL_MOD);
+        assert_eq!(code("EQ_AXIS", "FREQ_LABEL"), bass_synth_dsp::eq_view::AXIS_FREQ_LABEL);
         assert_eq!(code("SNAP", "UNDO"), crate::snapshot::H_UNDO as u32);
         assert_eq!(code("SNAP", "HEAD"), crate::snapshot::SNAP_HEAD as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);

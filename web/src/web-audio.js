@@ -238,6 +238,8 @@ export const faderPos = (id, v) => _aeEx.param_fader_pos(id, v);
 export const faderValue = (id, t) => _aeEx.param_fader_value(id, t);
 export const faderDbPos = (id, db) => _aeEx.param_fader_db_pos(id, db);
 export const eqQFromDrag = (dist) => _aeEx.eq_q_from_drag(dist);
+// Top of the EQ phone pane below a sticky bar (Rust eq_chrome_top); the bar's CSS top goes as text
+export const eqChromeTop = (acc, cssTop, top, h, vh) => _aeEx.eq_chrome_top(acc, _aePutUiText(cssTop), top, h, vh);
 // Lit cells of the header output meter, and its bitmap width (one px per cell)
 export const meterCells = (l, r) => _aeEx.ui_meter_cells(l, r);
 export const meterCellCount = () => _aeEx.ui_meter_cell_count();
@@ -292,6 +294,7 @@ export const rustKnobKey = (key, flags) => {
   return { code: _aeEx.knob_key(len, flags), dir: _aeEx.knob_key_dir(len, flags) };
 };
 export const KNOB_GESTURE = rustIds('KNOB_GESTURE');
+export const EQ_AXIS = rustIds('EQ_AXIS');
 export const knobTargetEnv = (env, field) => _aeEx.knob_target_env(env >>> 0, field >>> 0);
 export const knobTargetLfoRate = (lfo) => _aeEx.knob_target_lfo_rate(lfo >>> 0);
 // Keyboard wheels: WHEEL ids, and where the thumb sits for a reported value (0 top, 1 bottom)
@@ -888,6 +891,11 @@ export class WebAudioHost {
   // Menu or segmented button of param `id`: the Rust engine gives it entry `index`.
   pickParam(id, index, at = performance.now()) {
     this._input([_aeCall('engine_param_pick', [id >>> 0, index >>> 0])], at);
+  }
+
+  // A wheel notch (deltaY `dy`) over EQ band `band`: the Rust engine steps its Q (engine_eq_q_wheel).
+  eqQWheel(band, dy, at = performance.now()) {
+    this._input([_aeCall('engine_eq_q_wheel', [band >>> 0, Number(dy) || 0])], at);
   }
 
   // Sets param `id` to the number a Rust call returns (a knob law only the Rust engine can evaluate).

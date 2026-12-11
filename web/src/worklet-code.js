@@ -11,7 +11,7 @@
 export const WORKLET_PROCESSOR_SOURCE = `
 const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
 const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_view_project|hist_create|hist_destroy)$/;
-const INPUT = /^(engine_param_at|engine_param_toggle|engine_param_step|engine_param_pick|engine_param_hold|engine_param_hold_end|engine_knob|engine_pages_control|engine_pages_filter_pad|engine_pages_filter1_route|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
+const INPUT = /^(engine_param_at|engine_param_toggle|engine_param_step|engine_param_pick|engine_param_hold|engine_param_hold_end|engine_knob|engine_eq_q_wheel|engine_pages_control|engine_pages_filter_pad|engine_pages_filter1_route|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
