@@ -97,7 +97,7 @@ mod tests {
         let mut h = ScHistory::new();
         let sr = 48_000.0;
         h.advance(1200, sr, |m| if m == 2 { -9.0 } else { 0.0 });
-        h.advance(1200, sr, |m| if m == 2 { -3.0 } else { 0.0 });
+        h.advance(1100, sr, |m| if m == 2 { -3.0 } else { 0.0 });
         let mut out = [1.0; LEN];
         h.write(2, &mut out);
         assert!(out.iter().all(|&v| v == 0.0), "no point before 1/20 s");

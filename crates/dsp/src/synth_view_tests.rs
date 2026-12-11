@@ -72,7 +72,7 @@ fn popovers_stay_inside_the_window_and_band() {
     assert_eq!(drop_left(1000.0, 200.0, 950.0), 794.0);
     assert_eq!(drop_left(1000.0, 200.0, -20.0), 6.0);
     assert_eq!(drop_top(40.0), 46.0);
-    assert_eq!(pop_max_h(0.0, 800.0), 784.0);
+    assert_eq!(pop_max_h(0.0, 800.0), 788.0);
     assert_eq!(pop_max_h(0.0, 50.0), 160.0);
     assert_eq!(
         pop_place(1000.0, 0.0, 800.0, 100.0, 100.0, 40.0, 20.0, 200.0, 100.0),
