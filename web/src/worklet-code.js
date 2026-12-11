@@ -10,7 +10,7 @@
 
 export const WORKLET_PROCESSOR_SOURCE = `
 const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
-const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_view_project|hist_create|hist_destroy)$/;
+const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_report_due|engine_view_project|hist_create|hist_destroy)$/;
 const INPUT = /^(engine_param_at|engine_param_toggle|engine_param_step|engine_param_pick|engine_param_hold|engine_param_hold_end|engine_knob|engine_eq_q_wheel|engine_pages_control|engine_pages_filter_pad|engine_pages_filter1_route|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
@@ -136,12 +136,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   }
 
   _view() {
-    if (this.viewWait) return;
+    if (this.viewWait) return false;
     const ex = this.ex;
     const n = ex.engine_view_project(this.ptr);
-    if (!n) return;
+    if (!n) return false;
     this.viewWait = true;
     this._tick(false, new Uint8Array(ex.memory.buffer, ex.engine_view_ptr(this.ptr), n).slice());
+    return true;
   }
 
   _tick(refresh, patch) {
@@ -199,7 +200,11 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (outR !== outL) outR.set(this.heap.subarray(r, r + frames));
     if (this.capturing) this._postCapture(false);
     while (ex.engine_param_notice(this.ptr) >= 0) {}
-    this._view();
+    const due = !!ex.engine_report_due(this.ptr, frames);
+    const patched = this._view();
+    // Telemetry reports run on the audio clock, whether or not a view patch was produced: the header meter
+    // reads both channels and must not go stale when only the right one moves.
+    if (due && !patched) this._tick(false);
     return true;
   }
 }

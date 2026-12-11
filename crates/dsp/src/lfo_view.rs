@@ -485,7 +485,8 @@ impl BassSynthEngine {
     }
 
     /// The still parts of LFO `lfo`'s editor on a `w` x `h` canvas as draw items (`ITEM_FLOATS` each); returns
-    /// the item count. The well behind them is the shell's.
+    /// the item count, 0 when `out` is too short (no partial list: later items carry the points and loop flag).
+    /// The well behind them is the shell's.
     pub fn lfo_draw(&self, lfo: usize, w: f32, h: f32, out: &mut [f32]) -> usize {
         let plot = Plot::new(w, h);
         let Some(view) = self.lfo_decoded(lfo, plot.w) else {
@@ -523,8 +524,11 @@ impl BassSynthEngine {
             1 | 2 => lines(&mut v, Style::Chaos, &plot, &view.line),
             _ => {}
         }
-        let n = (v.len() / ITEM_FLOATS).min(out.len() / ITEM_FLOATS);
-        out[..n * ITEM_FLOATS].copy_from_slice(&v[..n * ITEM_FLOATS]);
+        if v.len() > out.len() {
+            return 0;
+        }
+        let n = v.len() / ITEM_FLOATS;
+        out[..v.len()].copy_from_slice(&v);
         n
     }
 
@@ -857,6 +861,26 @@ mod tests {
         let it = items(&b, n);
         assert!(it.iter().all(|i| i[1] != Style::Point as u8 as f32));
         assert!(it.iter().any(|i| i[1] == Style::Chaos as u8 as f32));
+    }
+
+    #[test]
+    fn a_short_draw_buffer_is_rejected_instead_of_dropping_the_later_items() {
+        let mut e = engine();
+        let (w, h) = (220.0, 120.0);
+        e.params.lfo_params[0].trig = LfoTrig::Envelope;
+        e.lfo_edit(0, Op::Select, [1.0, 0.0, 0.0, 0.0, 0.0]);
+        e.lfo_edit(0, Op::LoopbackAtSelection, [0.0; 5]);
+        let mut big = vec![0.0; 1 << 16];
+        let full = e.lfo_draw(0, w, h, &mut big);
+        assert!(full > 0);
+        let mut short = vec![0.0; full * ITEM_FLOATS - ITEM_FLOATS];
+        assert_eq!(
+            e.lfo_draw(0, w, h, &mut short),
+            0,
+            "no silent prefix with the points and loop flag missing"
+        );
+        let mut exact = vec![0.0; full * ITEM_FLOATS];
+        assert_eq!(e.lfo_draw(0, w, h, &mut exact), full);
     }
 
     #[test]

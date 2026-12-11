@@ -160,6 +160,12 @@ pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
     engine.write_telemetry(telemetry);
 }
 
+/// Counts `frames` rendered samples: 1 when the worklet's next report to the page is due (`report_due`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_report_due(ptr: *mut WasmHost, frames: usize) -> u32 {
+    (*ptr).engine.report_due(frames) as u32
+}
+
 /// Sets param `id` now, with the telemetry it moves.
 pub(crate) fn set_param(host: &mut WasmHost, id: u32, val: f32) {
     host.engine.set_param_reporting(id, val, &mut host.telemetry);
@@ -877,6 +883,20 @@ mod tests {
         assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.01), 0.05);
         assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.6), 0.6);
         assert_eq!(bass_synth_dsp::keyboard::key_velocity(3.0), 1.0);
+    }
+
+    #[test]
+    fn report_due_comes_from_the_audio_clock() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            assert_eq!(engine_report_due(e, 1), 0);
+            assert_eq!(
+                engine_report_due(e, 1_600),
+                1,
+                "1600 samples is one 30 Hz report at 48 kHz"
+            );
+            engine_destroy(e);
+        }
     }
 
     use bass_synth_dsp::midi_map::MidiAction;

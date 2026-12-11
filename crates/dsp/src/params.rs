@@ -934,6 +934,11 @@ impl InputQueue {
         self.items.is_empty()
     }
 
+    /// Sample of the last queued input, 0 when empty: `push` moves earlier inputs up to it.
+    pub fn last_at(&self) -> u64 {
+        self.items.back().map_or(0, |&(at, _)| at)
+    }
+
     /// Queues `input` for sample `at`.
     pub fn push(&mut self, at: u64, input: Input) {
         let at = self.items.back().map_or(at, |&(last, _)| at.max(last));
@@ -1326,7 +1331,11 @@ impl BassSynthEngine {
             if h.next >= end {
                 return;
             }
-            self.hold_step(h.id, h.delta, h.next);
+            // A later input already in the queue would move this repeat up to its sample. If that is past
+            // the release, the repeat must not be left to apply after the button was let go.
+            if self.inputs.queue.last_at() < h.until {
+                self.hold_step(h.id, h.delta, h.next);
+            }
             let rate = self.hold_samples(HOLD_RATE_MS);
             if let Some(h) = &mut self.inputs.hold {
                 h.next += rate;
@@ -1679,6 +1688,22 @@ mod tests {
         e.param_hold_end(0.0);
         hold_run(&mut e, 2000.0);
         assert_eq!(e.get_param(1), 99.0, "a tap steps once");
+    }
+
+    #[test]
+    fn a_repeat_is_not_moved_past_the_release_by_a_later_input() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(1, 100.0);
+        e.param_hold(1, 0.5, 0.0);
+        e.queue_input(28_800, MidiAction::Param { id: 2, value: 0.0 });
+        e.inputs.clock = 24_000;
+        e.param_hold_end(0.0);
+        hold_run(&mut e, 700.0);
+        assert_eq!(
+            e.get_param(1),
+            100.5,
+            "a repeat must not apply after the release sample"
+        );
     }
 
     #[test]
