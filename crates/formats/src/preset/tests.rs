@@ -1262,3 +1262,291 @@ fn every_reference_warp_mode_lands_on_our_named_mode() {
         );
     }
 }
+
+fn render_rms(eng: &mut BassSynthEngine, frames: usize) -> (f32, Vec<f32>) {
+    let mut l = vec![0.0_f32; frames];
+    let mut r = vec![0.0_f32; frames];
+    eng.note_on(48, 0.9);
+    let mut offset = 0;
+    while offset < frames {
+        let end = (offset + 128).min(frames);
+        eng.process_block(&mut l[offset..end], &mut r[offset..end]);
+        offset = end;
+    }
+    assert!(
+        l.iter().chain(&r).all(|v| v.is_finite()),
+        "rendered audio must be finite"
+    );
+    let sum: f64 = l.iter().chain(&r).map(|&v| (v as f64) * (v as f64)).sum();
+    let rms = (sum / (2 * frames) as f64).sqrt() as f32;
+    (rms, l)
+}
+
+#[test]
+fn duplicate_fx_imports_into_slot_rack_copies_and_alters_audio() {
+    let dist = |drive: f64, mode: &str| {
+        let pp = value::Map::new()
+            .with("kParamEnable", Value::Num(1.0))
+            .with("kParamMode", Value::str_v(mode))
+            .with("kParamDrive", Value::Num(drive))
+            .with("kParamWet", Value::Num(100.0));
+        Value::Map(value::Map::new().with(
+            "FXDistortion",
+            Value::Map(value::Map::new().with("plainParams", Value::Map(pp))),
+        ))
+    };
+
+    // Single distortion baseline
+    let single_data = value::Map::new().with(
+        "FXRack0",
+        Value::Map(value::Map::new().with("FX", Value::Arr(vec![dist(20.0, "kTube")]))),
+    );
+    let m_single = map::map_preset(&single_data);
+    assert!(m_single.fx_copies.is_empty());
+
+    // Two distortions on Main bus (primary + 1 copy)
+    let dup_data = value::Map::new().with(
+        "FXRack0",
+        Value::Map(value::Map::new().with("FX", Value::Arr(vec![dist(20.0, "kTube"), dist(95.0, "kHardClip")]))),
+    );
+    let m_dup = map::map_preset(&dup_data);
+    assert_eq!(m_dup.fx_copies.len(), 1);
+    assert_eq!(m_dup.fx_copies[0].kind, 0);
+    assert_eq!(m_dup.fx_copies[0].bus, 0);
+    assert_eq!(m_dup.fx_copies[0].after, 0);
+
+    let text_single = patch_text(&m_single);
+    let text_dup = patch_text(&m_dup);
+    assert!(
+        text_dup.lines().any(|l| l.starts_with("FXS0=0,0,0,")),
+        "expected FXS0 line in patch text"
+    );
+
+    let mut eng_single = BassSynthEngine::new(48_000.0);
+    assert!(eng_single.import_patch(&text_single));
+    assert_eq!(eng_single.fx.slots.copies.len(), 0);
+    let (rms_s, buf_s) = render_rms(&mut eng_single, 4096);
+
+    let mut eng_dup = BassSynthEngine::new(48_000.0);
+    assert!(eng_dup.import_patch(&text_dup));
+    assert_eq!(eng_dup.fx.slots.copies.len(), 1);
+    let (rms_d, buf_d) = render_rms(&mut eng_dup, 4096);
+
+    assert!(
+        rms_s > 1e-3 && rms_d > 1e-3,
+        "audio must be non-silent: {rms_s}, {rms_d}"
+    );
+    let max_diff = buf_s
+        .iter()
+        .zip(&buf_d)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff > 1e-2,
+        "duplicate FX copy must alter audio (max_diff={max_diff})"
+    );
+
+    // Matrix targeting a copy instance should report an explicit unsupported note
+    let mut mod_row = value::Map::new();
+    mod_row.insert("source", Value::Arr(vec![Value::Num(6.0)])); // LFO 1
+    mod_row.insert("destModuleTypeString", Value::str_v("FXDistortion"));
+    mod_row.insert("destModuleParamName", Value::str_v("kParamDrive"));
+    mod_row.insert("destModuleID", Value::Num(1.0)); // index 1 = the copy
+    mod_row.insert(
+        "plainParams",
+        Value::Map(value::Map::new().with("kParamAmount", Value::Num(50.0))),
+    );
+    let dup_with_mod = dup_data.with("ModSlot0", Value::Map(mod_row));
+    let m_mod = map::map_preset(&dup_with_mod);
+    assert!(
+        m_mod
+            .report
+            .unsupported
+            .iter()
+            .any(|e| e.note.contains("duplicate FX copy has no modulation target")),
+        "expected copy mod target unsupported note: {:?}",
+        m_mod.report.unsupported
+    );
+
+    // Copies beyond MAX_COPIES (8) should be reported as unsupported
+    let mut many = Vec::new();
+    for _ in 0..10 {
+        many.push(dist(50.0, "kTube"));
+    }
+    let many_data = value::Map::new().with("FXRack0", Value::Map(value::Map::new().with("FX", Value::Arr(many))));
+    let m_many = map::map_preset(&many_data);
+    assert_eq!(m_many.fx_copies.len(), bass_synth_dsp::fx::slots::MAX_COPIES);
+    assert!(
+        m_many
+            .report
+            .unsupported
+            .iter()
+            .any(|e| e.note.contains("maximum copy limit")),
+        "expected overflow note: {:?}",
+        m_many.report.unsupported
+    );
+}
+
+#[test]
+fn legacy_chaos_maps_to_free_lfo_slots_and_handles_exhaustion() {
+    use bass_synth_dsp::modulation::{lfo_param_id, LfoMode, NUM_LFOS};
+
+    // Verify fixture.fxp maps Chaos 1 & 2 to LFO 9 (Lorenz) and LFO 10 (Rossler)
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.fxp"), Kind::Preset) else {
+        panic!("fixture.fxp failed to import");
+    };
+    assert_eq!(m.get(lfo_param_id(8, 0)), Some(LfoMode::ChaosLorenz as u8 as f64));
+    assert_eq!(m.get(lfo_param_id(9, 0)), Some(LfoMode::ChaosRossler as u8 as f64));
+    assert!(
+        !m.report
+            .unsupported
+            .iter()
+            .any(|e| e.note.contains("chaos generators have no equivalent")),
+        "chaos should now be mapped, not dropped: {:?}",
+        m.report.unsupported
+    );
+
+    // Exhaustion fallback: when all 10 LFO slots are marked used, allocate_chaos_slots returns [None, None]
+    let mut prm = fxp::DEFAULTS;
+    prm[69] = 0.8; // Chaos 1 rate changed
+    prm[70] = 0.6; // Chaos 2 rate changed
+    let free = fxp::allocate_chaos_slots(&[], &prm, &[false; NUM_LFOS]);
+    assert_eq!(free, [Some(8), Some(9)]);
+    let exhausted = fxp::allocate_chaos_slots(&[], &prm, &[true; NUM_LFOS]);
+    assert_eq!(exhausted, [None, None]);
+}
+
+#[test]
+fn export_ref_preset_round_trips_engine_state_and_audio() {
+    use bass_synth_dsp::modulation::{lfo_param_id, mod_slot_param_id, LfoMode, ModSource};
+
+    let mut eng = BassSynthEngine::new(48_000.0);
+    eng.init_patch();
+    // Configure oscillators, filter, env, LFO, macro, matrix, primary FX + duplicate FX copy
+    eng.set_param(100, 1.0); // Osc A on
+    eng.set_param(103, -1.0); // Osc A octave -1
+    eng.set_param(107, 4.0); // Osc A unison 4
+    eng.set_param(108, 0.35); // Osc A detune
+    eng.set_param(118, 0.81); // Osc A level
+    eng.set_param(180, 1.0); // Filter 1 on
+    eng.set_param(182, 1200.0); // Filter 1 cutoff
+    eng.set_param(183, 0.42); // Filter 1 res
+    eng.set_param(200, 12.0); // Env 1 attack ms
+    eng.set_param(202, 350.0); // Env 1 decay ms
+    eng.set_param(203, 0.65); // Env 1 sustain
+    eng.set_param(10, 0.72); // Macro 1
+    eng.set_param(lfo_param_id(1, 0), LfoMode::ChaosLorenz as u8 as f32);
+    eng.set_param(lfo_param_id(1, 4), 0.0); // Hz mode
+    eng.set_param(lfo_param_id(1, 3), 2.5); // 2.5 Hz
+
+    // Custom LFO 1 graph
+    let blob: [f32; 16] = [
+        1.0, 8.0, 8.0, 4.0, // on, grid_x, grid_y, count=4
+        0.0, 0.0, 0.0, // pt 0
+        0.25, 1.0, 0.4, // pt 1
+        0.75, 0.2, -0.3, // pt 2
+        1.0, 0.0, 0.0, // pt 3
+    ];
+    eng.set_lfo_graph_blob(0, &blob);
+
+    // Mod matrix slot 0: LFO 1 -> Filter 1 cutoff
+    eng.set_param(mod_slot_param_id(0, 0), ModSource::Lfo1 as u8 as f32);
+    eng.set_param(mod_slot_param_id(0, 1), 182.0);
+    eng.set_param(mod_slot_param_id(0, 2), 0.4);
+
+    // Primary Distortion on Main + duplicate Distortion copy on Main
+    eng.fx_rack_add(0, 0);
+    eng.set_param(272, 0.45);
+    eng.set_param(273, 0.8);
+    assert!(eng.fx.slots.duplicate(&eng.params.fx_params, 0, 0, 48_000.0));
+    eng.fx.slots.copies[0].params.set_id(272, 0.85);
+    assert_eq!(eng.fx.slots.copies.len(), 1);
+
+    let bytes = export_ref_preset(&eng, "Bass \"Acid\" \\ 1", "Synth\nAuthor", "Rich\tDescription");
+    assert_eq!(detect(&bytes, "exported.bin"), Some(Kind::Preset));
+
+    let meta = header_meta(&bytes);
+    assert_eq!(meta.author, "Synth Author");
+    assert_eq!(meta.description, "Rich Description");
+
+    let Imported::Preset(mapped) = import(&bytes, Kind::Preset).expect("exported preset must import") else {
+        panic!("expected Preset variant");
+    };
+    assert_eq!(
+        mapped.fx_copies.len(),
+        1,
+        "duplicate FX copy must survive export/import"
+    );
+
+    let text = patch_text(&mapped);
+    let mut eng2 = BassSynthEngine::new(48_000.0);
+    assert!(eng2.import_patch(&text));
+
+    assert!((eng2.get_param(103) - (-1.0)).abs() < 1e-3);
+    assert!((eng2.get_param(107) - 4.0).abs() < 1e-3);
+    assert!((eng2.get_param(108) - 0.35).abs() < 1e-3);
+    assert!((eng2.get_param(182) - 1200.0).abs() < 5.0);
+    assert!((eng2.get_param(183) - 0.42).abs() < 1e-2);
+    assert!((eng2.get_param(200) - 12.0).abs() < 1e-2);
+    assert!((eng2.get_param(10) - 0.72).abs() < 1e-3);
+    assert_eq!(eng2.params.lfo_params[1].mode, LfoMode::ChaosLorenz);
+    assert!((eng2.params.lfo_params[1].rate_hz - 2.5).abs() < 1e-2);
+    assert!(eng2.params.lfo_params[0].graph_on);
+    assert_eq!(eng2.params.lfo_params[0].graph.n, 4);
+    assert_eq!(eng2.params.mod_slots[0].source, ModSource::Lfo1);
+    assert_eq!(eng2.params.mod_slots[0].dest, 182);
+    assert_eq!(eng2.fx.slots.copies.len(), 1);
+
+    let (rms, _) = render_rms(&mut eng2, 4096);
+    assert!(rms > 1e-3, "round-tripped engine audio must be non-silent (rms={rms})");
+}
+
+#[test]
+fn export_ref_shape_round_trips_and_handles_edge_cases() {
+    // Empty shape -> normalized 2-point fallback
+    let empty_bytes = export_ref_shape(&[], "Empty \"Fallback\"");
+    assert_eq!(detect(&empty_bytes, "shape.bin"), Some(Kind::Shape));
+    let Imported::Shape(g_empty) = import(&empty_bytes, Kind::Shape).expect("empty shape must import") else {
+        panic!("expected Shape");
+    };
+    assert_eq!(g_empty.points.len(), 2);
+
+    // 2-point ramp
+    let ramp = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let ramp_bytes = export_ref_shape(&ramp, "Ramp");
+    let Imported::Shape(g_ramp) = import(&ramp_bytes, Kind::Shape).expect("ramp shape must import") else {
+        panic!("expected Shape");
+    };
+    assert_eq!(g_ramp.points.len(), 2);
+    assert!((g_ramp.points[0][1] - 0.0).abs() < 1e-6);
+    assert!((g_ramp.points[1][1] - 1.0).abs() < 1e-6);
+
+    // Multi-point bent shape with special characters in name
+    let multi = [[0.0, 0.1, 0.5], [0.3, 0.9, -0.4], [0.7, 0.25, 0.0], [1.0, 0.8, 0.0]];
+    let multi_bytes = export_ref_shape(&multi, "Wave \"A\" \\ B\nC");
+    assert_eq!(detect(&multi_bytes, "custom.bin"), Some(Kind::Shape));
+    let Imported::Shape(g_multi) = import(&multi_bytes, Kind::Shape).expect("multi shape must import") else {
+        panic!("expected Shape");
+    };
+    assert_eq!(g_multi.points.len(), multi.len());
+    assert!(g_multi.bent);
+    for (got, want) in g_multi.points.iter().zip(&multi) {
+        assert!((got[0] - want[0]).abs() < 1e-6, "x mismatch: {got:?} vs {want:?}");
+        assert!((got[1] - want[1]).abs() < 1e-6, "y mismatch: {got:?} vs {want:?}");
+        assert!((got[2] - want[2]).abs() < 1e-6, "curve mismatch: {got:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn raw_zstd_framing_handles_small_and_multiblock_payloads() {
+    for len in [0usize, 17, 131_072, 300_000] {
+        let payload: Vec<u8> = (0..len).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+        let framed = export::encode_zstd_raw(&payload);
+        let mut decoded = vec![0u8; len];
+        let n = ruzstd::decoding::FrameDecoder::new()
+            .decode_all(&framed, &mut decoded)
+            .expect("ruzstd must decode raw-block frame");
+        assert_eq!(n, len, "decoded length mismatch for len={len}");
+        assert_eq!(decoded, payload, "decoded bytes mismatch for len={len}");
+    }
+}

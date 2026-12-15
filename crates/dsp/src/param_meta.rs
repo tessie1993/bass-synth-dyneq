@@ -1166,6 +1166,65 @@ fn eq(t: &mut Table) {
     }
 }
 
+fn companion(t: &mut Table) {
+    // Master Soft Clipper (8000..=8003)
+    t.def(8000, "Soft Clip Drive", 0.0, 24.0, 0.1, "dB", false, Float);
+    t.def(8001, "Soft Clip Threshold", -24.0, 0.0, 0.1, "dB", false, Float);
+    t.def(8002, "Soft Clip Post", -24.0, 12.0, 0.1, "dB", false, Float);
+    t.pct(8003, "Soft Clip Mix", 0.005);
+
+    // Voice Control & Per-Note Randomizer (8010..=8038)
+    t.toggle(8010, "Voice Control On");
+    for i in 0..crate::voice_control::VOICE_CONTROL_SLOTS as u32 {
+        let n = i + 1;
+        t.def(
+            8011 + i,
+            format!("Voice {n} Detune"),
+            -50.0,
+            50.0,
+            0.5,
+            "ct",
+            false,
+            Float,
+        );
+        t.def(8019 + i, format!("Voice {n} Pan"), -1.0, 1.0, 0.01, "%", false, Float);
+        t.def(8027 + i, format!("Voice {n} Mod"), -64.0, 64.0, 1.0, "", false, Float);
+    }
+    t.pct(8035, "Per-Note Rand Cutoff", 0.005);
+    t.def(8036, "Per-Note Rand Tune", 0.0, 100.0, 0.5, "ct", false, Float);
+    t.pct(8037, "Per-Note Rand Pan", 0.005);
+    t.def(8038, "Per-Note Rand Volume", 0.0, 12.0, 0.1, "dB", false, Float);
+
+    // Companion Mono Acid Bass (8050..=8058)
+    t.choice(8050, "Acid Bass Wave", 1.0);
+    t.pct(8051, "Acid Bass Cutoff", 0.005);
+    t.pct(8052, "Acid Bass Resonance", 0.005);
+    t.pct(8053, "Acid Bass Env Mod", 0.005);
+    t.pct(8054, "Acid Bass Decay", 0.005);
+    t.pct(8055, "Acid Bass Accent", 0.005);
+    t.pct(8056, "Acid Bass Glide", 0.005);
+    t.pct(8057, "Acid Bass Level", 0.005);
+    t.choice(8058, "Acid Bass Bus", 3.0);
+
+    // 12-Voice Procedural Drum Machine (8100..=8179)
+    t.toggle(8100, "Drum Playing");
+    t.int(8101, "Drum Active Pattern", 0.0, 7.0, "");
+    t.toggle(8102, "Drum Chain Enabled");
+    t.int(8103, "Drum Chain Length", 1.0, 8.0, "");
+    t.pct(8104, "Drum Level", 0.005);
+    t.choice(8105, "Drum Bus", 3.0);
+    t.choice(8106, "Drum Kit", 3.0);
+    for (v, &name) in crate::drum_machine::DRUM_VOICE_NAMES.iter().enumerate() {
+        let base = 8108 + (v as u32) * 6;
+        t.pct(base, format!("Drum {name} Trans"), 0.005);
+        t.pct(base + 1, format!("Drum {name} Pitch"), 0.005);
+        t.pct(base + 2, format!("Drum {name} Bend"), 0.005);
+        t.pct(base + 3, format!("Drum {name} Decay"), 0.005);
+        t.pct(base + 4, format!("Drum {name} Level"), 0.005);
+        t.toggle(base + 5, format!("Drum {name} Mute"));
+    }
+}
+
 /// Every parameter, sorted by id, with defaults read from an Init patch engine.
 pub fn param_table() -> Vec<ParamMeta> {
     let mut t = Table(BTreeMap::new());
@@ -1179,6 +1238,7 @@ pub fn param_table() -> Vec<ParamMeta> {
     matrix(&mut t);
     arp_clip(&mut t);
     eq(&mut t);
+    companion(&mut t);
     let mut init = BassSynthEngine::new(48_000.0);
     init.init_patch();
     t.0.into_values()

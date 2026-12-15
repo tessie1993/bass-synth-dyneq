@@ -225,4 +225,21 @@ mod tests {
         assert_eq!(fx_menu_place(0, -5.0, 0.0, 10.0, 100.0), 6.0);
         assert_eq!(fx_canvas_stale(200.0, 100.0, 2.0), 0);
     }
+
+    #[test]
+    fn hyper_and_reverb_displays_draw_through_wasm_exports() {
+        assert_eq!(fx_view_params(v::DISP_HYPER), 6);
+        write(0, &[4.0, 0.5, 0.5, 0.5, 0.4, 0.7]);
+        write(1, &[]);
+        write(2, &[]);
+        let n_hyp = fx_view_draw(v::DISP_HYPER, 200.0, 80.0, 0.25);
+        assert!(n_hyp > 0 && n_hyp % v::RECORD == 0);
+        assert!(out(n_hyp).iter().all(|x| x.is_finite()));
+
+        assert_eq!(fx_view_params(v::DISP_REVERB), 8);
+        write(0, &[1.0, 0.7, 40.0, 0.4, 0.1, 0.2, 0.8, 3.0]);
+        let n_rev = fx_view_draw(v::DISP_REVERB, 200.0, 80.0, f32::NAN);
+        assert!(n_rev > 0 && n_rev % v::RECORD == 0);
+        assert!(out(n_rev).iter().all(|x| x.is_finite()));
+    }
 }

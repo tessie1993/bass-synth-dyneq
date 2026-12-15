@@ -237,6 +237,35 @@ pub mod param {
         KB_TRANSPOSE = 1507 => "Keyboard Transpose",
         KB_KEY = 1508 => "Keyboard Key",
         KB_SCALE = 1509 => "Keyboard Scale",
+        SOFT_CLIP_DRIVE = 8000 => "Soft Clip Drive",
+        SOFT_CLIP_THRESH = 8001 => "Soft Clip Threshold",
+        SOFT_CLIP_POST = 8002 => "Soft Clip Post",
+        SOFT_CLIP_MIX = 8003 => "Soft Clip Mix",
+        VOICE_CTL_ON = 8010 => "Voice Control On",
+        VOICE_CTL_DETUNE_BASE = 8011 => "Voice 1 Detune",
+        VOICE_CTL_PAN_BASE = 8019 => "Voice 1 Pan",
+        VOICE_CTL_MOD_BASE = 8027 => "Voice 1 Mod",
+        PER_NOTE_RAND_CUT = 8035 => "Per-Note Rand Cutoff",
+        PER_NOTE_RAND_TUN = 8036 => "Per-Note Rand Tune",
+        PER_NOTE_RAND_PAN = 8037 => "Per-Note Rand Pan",
+        PER_NOTE_RAND_VOL = 8038 => "Per-Note Rand Volume",
+        ACID_BASS_WAVE = 8050 => "Acid Bass Wave",
+        ACID_BASS_CUTOFF = 8051 => "Acid Bass Cutoff",
+        ACID_BASS_RESO = 8052 => "Acid Bass Resonance",
+        ACID_BASS_ENV_MOD = 8053 => "Acid Bass Env Mod",
+        ACID_BASS_DECAY = 8054 => "Acid Bass Decay",
+        ACID_BASS_ACCENT = 8055 => "Acid Bass Accent",
+        ACID_BASS_GLIDE = 8056 => "Acid Bass Glide",
+        ACID_BASS_LEVEL = 8057 => "Acid Bass Level",
+        ACID_BASS_BUS = 8058 => "Acid Bass Bus",
+        DRUM_PLAYING = 8100 => "Drum Playing",
+        DRUM_PATTERN = 8101 => "Drum Active Pattern",
+        DRUM_CHAIN_ON = 8102 => "Drum Chain Enabled",
+        DRUM_CHAIN_LEN = 8103 => "Drum Chain Length",
+        DRUM_LEVEL = 8104 => "Drum Level",
+        DRUM_BUS = 8105 => "Drum Bus",
+        DRUM_KIT = 8106 => "Drum Kit",
+        DRUM_VOICE_BASE = 8108 => "Drum KICK 1 Trans",
     }
 
     // Field offsets inside an EQ band (500 + band * 30 + k) and an EQ modulator (720 + mod * 8 + k), and strides.
@@ -283,6 +312,7 @@ pub mod param {
         EQ_MOD_K_PITCH_OFFSET_ST = 6,
         SC_EQ_SRC = 2810,
         SC_EQ_LISTEN = 2817,
+        DRUM_VOICE_STRIDE = 6,
     }
 }
 

@@ -13,7 +13,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::fx::sync::SYNC_BEATS;
 use bass_synth_dsp::fx::{COMP_MAKEUP_MAX_DB, FX_REV, RATE_MAX_HZ, X2_FX_REV};
-use bass_synth_dsp::modulation::{is_mod_dest, lfo_param_id, mod_slot_param_id, MOD_SLOT_OUTPUT_BASE};
+use bass_synth_dsp::modulation::{
+    is_mod_dest, lfo_param_id, mod_slot_param_id, LfoMode, LfoTrig, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_OUTPUT_BASE,
+    NUM_LFOS,
+};
 
 const LOW_PARAMS: usize = 0x3460;
 const LOW_COUNT: usize = 228;
@@ -614,6 +617,56 @@ pub(super) fn source(id: u16) -> Option<(f64, &'static str)> {
         .iter()
         .find(|s| s.0 == id)
         .map(|s| (bass_synth_dsp::matrix::import_source(s.1) as u8 as f64, s.2))
+}
+
+fn lfo_mod_source(l: usize) -> f64 {
+    if l < 4 {
+        (4 + l) as f64
+    } else {
+        (15 + (l - 4)) as f64
+    }
+}
+
+/// Allocates free LFO slots for Chaos 1 (Lorenz) and Chaos 2 (Rossler) when either is used
+/// in the matrix or configured away from default. Prefers LFO 9 & 10 (indices 8 & 9), then
+/// falls back to unused lower LFO slots.
+pub(super) fn allocate_chaos_slots(
+    rows: &[Row],
+    prm: &[f64; COUNT],
+    used_lfos: &[bool; NUM_LFOS],
+) -> [Option<usize>; 2] {
+    let mut used = *used_lfos;
+    let mut slots = [None; 2];
+    const PREF_ORDER: [usize; NUM_LFOS] = [8, 9, 7, 6, 5, 4, 3, 2, 1, 0];
+    for c in 0..2 {
+        let in_matrix = rows
+            .iter()
+            .any(|r| r.src == CHAOS_SOURCES[c] || r.aux == CHAOS_SOURCES[c]);
+        let modified = P_CHAOS[c].iter().any(|&i| (prm[i] - DEFAULTS[i]).abs() > 1e-3);
+        if in_matrix || modified {
+            if let Some(&l) = PREF_ORDER.iter().find(|&&l| !used[l]) {
+                used[l] = true;
+                slots[c] = Some(l);
+            }
+        }
+    }
+    slots
+}
+
+fn detect_used_lfos(rows: &[Row], prm: &[f64; COUNT]) -> [bool; NUM_LFOS] {
+    let mut used = [false; NUM_LFOS];
+    for l in 0..8 {
+        let src_id = (5 + l) as u16;
+        let in_matrix = rows.iter().any(|r| r.src == src_id || r.aux == src_id);
+        let modified = (prm[P_LFO_RATE[l]] - DEFAULTS[P_LFO_RATE[l]]).abs() > 1e-3
+            || (prm[P_LFO_SMOOTH[l]] - DEFAULTS[P_LFO_SMOOTH[l]]).abs() > 1e-3
+            || (prm[P_LFO_RISE + l] - DEFAULTS[P_LFO_RISE + l]).abs() > 1e-3
+            || (prm[P_LFO_DELAY + l] - DEFAULTS[P_LFO_DELAY + l]).abs() > 1e-3;
+        if in_matrix || modified {
+            used[l] = true;
+        }
+    }
+    used
 }
 
 /// A matrix destination: our id, amount scale, label and what differs (`None`: the same range and law).
@@ -1551,14 +1604,6 @@ fn build_modulators(data: &mut Map, blob: &[u8], prm: &[f64; COUNT], notes: &mut
         }
         data.insert(&format!("LFO{}", l), plain(&pp));
     }
-    for (c, p) in P_CHAOS.iter().enumerate() {
-        if p.iter().any(|&i| (prm[i] - DEFAULTS[i]).abs() > 1e-3) {
-            notes.drop(
-                &format!("CHAOS {} · Rate", c + 1),
-                "the chaos generators have no equivalent here",
-            );
-        }
-    }
     for m in 0..4 {
         let name = cstr(blob, MACRO_NAMES + 32 * m, 31).trim().to_string();
         let mac = obj(&[
@@ -2015,13 +2060,69 @@ fn build_fx(data: &mut Map, blob: &[u8], prm: &[f64; COUNT], notes: &mut Notes) 
     data.insert("FXRack0", Value::Map(Map::new().with("FX", Value::Arr(fx))));
 }
 
-fn map_matrix(rows: &[Row], prm: &[f64; COUNT], mapped: &mut Mapped, notes: &mut Notes) {
+fn map_chaos(prm: &[f64; COUNT], chaos_slots: [Option<usize>; 2], notes: &mut Notes) {
+    for c in 0..2 {
+        let modified = P_CHAOS[c].iter().any(|&i| (prm[i] - DEFAULTS[i]).abs() > 1e-3);
+        if let Some(l) = chaos_slots[c] {
+            let mode = if c == 0 {
+                LfoMode::ChaosLorenz as u8 as f64
+            } else {
+                LfoMode::ChaosRossler as u8 as f64
+            };
+            notes.ids.push((lfo_param_id(l, 0), mode));
+            notes.ids.push((lfo_param_id(l, 2), LfoTrig::Free as u8 as f64));
+            notes.ids.push((1780 + l as u32, 0.0));
+            let bpm_sync = prm[P_CHAOS[c][0]] >= 0.5;
+            let rate = prm[P_CHAOS[c][1]];
+            let label = format!("CHAOS {} · Rate", c + 1);
+            notes.ids.push((lfo_param_id(l, 4), if bpm_sync { 1.0 } else { 0.0 }));
+            if bpm_sync {
+                let (div, note) = lfo_division(rate);
+                if modified {
+                    notes.put(lfo_param_id(l, 5), div as f64, &label, note);
+                } else {
+                    notes.ids.push((lfo_param_id(l, 5), div as f64));
+                }
+            } else {
+                let hz = jclamp(lfo_hz(rate), LFO_MIN_HZ as f64, LFO_KNOB_MAX_HZ as f64);
+                if modified {
+                    notes.put(lfo_param_id(l, 3), hz, &label, None);
+                } else {
+                    notes.ids.push((lfo_param_id(l, 3), hz));
+                }
+            }
+        } else if modified {
+            notes.drop(
+                &format!("CHAOS {} · Rate", c + 1),
+                "no free LFO slot for chaos generator",
+            );
+        }
+    }
+}
+
+fn map_matrix(
+    rows: &[Row],
+    prm: &[f64; COUNT],
+    chaos_slots: [Option<usize>; 2],
+    mapped: &mut Mapped,
+    notes: &mut Notes,
+) {
+    let resolve_source = |id: u16| -> Option<(f64, &'static str)> {
+        if let Some(s) = source(id) {
+            return Some(s);
+        }
+        if let Some(c) = CHAOS_SOURCES.iter().position(|&cs| cs == id) {
+            let l = chaos_slots[c]?;
+            return Some((lfo_mod_source(l), if c == 0 { "CHAOS 1" } else { "CHAOS 2" }));
+        }
+        None
+    };
     let mut ids = Vec::new();
     for r in rows {
         let label = format!("MATRIX {}", r.slot + 1);
-        let Some((src, src_label)) = source(r.src) else {
+        let Some((src, src_label)) = resolve_source(r.src) else {
             let why = if CHAOS_SOURCES.contains(&r.src) {
-                format!("chaos {} has no equivalent", r.src - 16)
+                format!("chaos {} has no free LFO slot", r.src - 16)
             } else {
                 format!("mod source #{} is not in the reference's source menu", r.src)
             };
@@ -2055,7 +2156,7 @@ fn map_matrix(rows: &[Row], prm: &[f64; COUNT], mapped: &mut Mapped, notes: &mut
             );
             continue;
         }
-        let aux = if r.aux != 0 { source(r.aux) } else { None };
+        let aux = if r.aux != 0 { resolve_source(r.aux) } else { None };
         let (amount, note) = match fx_law(r.dest as usize) {
             Some(law) => fx_amount(d.id, law, prm[r.dest as usize], r.amount),
             None => (r.amount * d.scale, d.note),
@@ -2096,12 +2197,16 @@ fn map_matrix(rows: &[Row], prm: &[f64; COUNT], mapped: &mut Mapped, notes: &mut
 /// Parameter blob (and the optional stream of embedded tables) -> mapped preset.
 pub fn map_legacy(blob: &[u8], extra: Option<&[u8]>) -> Option<Mapped> {
     let prm = read_params(blob)?;
+    let rows = read_matrix(blob, &prm);
+    let used_lfos = detect_used_lfos(&rows, &prm);
+    let chaos_slots = allocate_chaos_slots(&rows, &prm, &used_lfos);
     let mut notes = Notes::default();
     let mut data = Map::new();
     build_oscillators(&mut data, blob, extra, &prm, &mut notes);
     build_sources(&mut data, blob, &prm, &mut notes);
     build_modulators(&mut data, blob, &prm, &mut notes);
     build_fx(&mut data, blob, &prm, &mut notes);
+    map_chaos(&prm, chaos_slots, &mut notes);
     let mut mapped = map_preset(&data);
     for (o, p) in notes.pos.iter().enumerate() {
         if let Some(p) = p {
@@ -2111,7 +2216,7 @@ pub fn map_legacy(blob: &[u8], extra: Option<&[u8]>) -> Option<Mapped> {
     for &(id, v) in &notes.ids {
         mapped.put(id, v);
     }
-    map_matrix(&read_matrix(blob, &prm), &prm, &mut mapped, &mut notes);
+    map_matrix(&rows, &prm, chaos_slots, &mut mapped, &mut notes);
     mapped.put(2000 + X2_FX_REV as u32, FX_REV as f64);
     for (l, shape) in lfo_shapes(blob).iter().enumerate() {
         let Some(g) = shape.as_ref().and_then(curve_to_points) else {

@@ -10,6 +10,7 @@ mod assets;
 mod audition;
 mod clip_rec;
 mod clips;
+mod companion;
 mod conv;
 mod curves;
 mod device_store;

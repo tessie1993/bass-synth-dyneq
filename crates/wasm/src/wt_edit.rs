@@ -4,7 +4,10 @@
 //! keeps its save (`engine_wt_doc_*`). Floats go in at `wte_in`, bytes at `wte_bytes_in`; floats come out at
 //! `wte_out_ptr`, bytes at `wte_bytes_ptr`.
 
-use bass_synth_dsp::osc_view::{HarmEdit, Pointer, WtEdit, WteOp, HARM_BINS, ITEM_FLOATS, WTE_CYCLE, WTE_MAX_FRAMES};
+use bass_synth_dsp::osc_view::{
+    Gesture, HarmEdit, Pointer, WtEdit, WteOp, FORMULA_PRESETS, HARM_BINS, ITEM_FLOATS, WTE_CYCLE, WTE_MAX_FRAMES,
+};
+use bass_synth_formats::wav::{encode as wav_encode, SampleFormat};
 use std::cell::RefCell;
 
 /// Most display items of one view, and most bytes of a save as text.
@@ -198,6 +201,89 @@ pub extern "C" fn wte_table() -> usize {
     output(|o| with(|e| e.table(o)) * WTE_CYCLE)
 }
 
+/// Evaluates `len` UTF-8 formula bytes written at `wte_bytes_in` across all frames of the editor.
+/// Returns `Gesture::Edit` (2) on success; on error writes the UTF-8 error message to `wte_bytes_ptr`
+/// and returns its negative byte length (`<= -1`).
+#[no_mangle]
+pub extern "C" fn wte_eval_formula(len: u32) -> i32 {
+    let expr = BYTES.with(|b| {
+        let b = b.borrow();
+        let slice = &b[..(len as usize).min(b.len())];
+        core::str::from_utf8(slice).map(str::to_owned)
+    });
+    let res = match expr {
+        Ok(s) => with(|e| e.eval_formula(&s)),
+        Err(_) => Err("formula is not valid UTF-8".into()),
+    };
+    match res {
+        Ok(()) => Gesture::Edit as i32,
+        Err(msg) => {
+            let n = put_bytes(&msg);
+            -(n.max(1) as i32)
+        }
+    }
+}
+
+/// Undoes the last wavetable edit; returns 1 when restored, 0 when the undo stack is empty.
+#[no_mangle]
+pub extern "C" fn wte_undo() -> i32 {
+    with(|e| e.undo()) as i32
+}
+
+/// Redoes the last undone wavetable edit; returns 1 when restored, 0 when the redo stack is empty.
+#[no_mangle]
+pub extern "C" fn wte_redo() -> i32 {
+    with(|e| e.redo()) as i32
+}
+
+/// 1 when the wavetable editor can undo, 0 otherwise.
+#[no_mangle]
+pub extern "C" fn wte_can_undo() -> u32 {
+    with(|e| e.can_undo()) as u32
+}
+
+/// 1 when the wavetable editor can redo, 0 otherwise.
+#[no_mangle]
+pub extern "C" fn wte_can_redo() -> u32 {
+    with(|e| e.can_redo()) as u32
+}
+
+/// Encodes all wavetable frames as a mono 32-bit float WAV file into `wte_bytes_ptr`;
+/// returns the WAV byte length.
+#[no_mangle]
+pub extern "C" fn wte_export_wav(sample_rate: u32) -> i32 {
+    let sr = if sample_rate == 0 {
+        44_100
+    } else {
+        sample_rate.clamp(8_000, 192_000)
+    };
+    let pcm = with(|e| e.export_mono_pcm());
+    let wav = wav_encode(&[&pcm], sr, SampleFormat::Float32);
+    BYTES.with(|b| {
+        let mut b = b.borrow_mut();
+        *b = wav;
+        b.len() as i32
+    })
+}
+
+/// Number of built-in wavetable formula presets.
+#[no_mangle]
+pub extern "C" fn wte_formula_preset_count() -> u32 {
+    FORMULA_PRESETS.len() as u32
+}
+
+/// Writes the name of built-in formula preset `idx` into `wte_bytes_ptr`; returns byte length.
+#[no_mangle]
+pub extern "C" fn wte_formula_preset_name(idx: u32) -> usize {
+    FORMULA_PRESETS.get(idx as usize).map_or(0, |p| put_bytes(p.name))
+}
+
+/// Writes the expression of built-in formula preset `idx` into `wte_bytes_ptr`; returns byte length.
+#[no_mangle]
+pub extern "C" fn wte_formula_preset_expr(idx: u32) -> usize {
+    FORMULA_PRESETS.get(idx as usize).map_or(0, |p| put_bytes(p.expr))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +351,33 @@ mod tests {
         assert_eq!(wte_import(3, 256, 0, 3), 1);
         assert_eq!(wte_frames(), 3);
         assert!(wte_in(OUT_LEN + 1).is_null() && wte_bytes_in(BYTES_MAX + 1).is_null());
+    }
+
+    #[test]
+    fn formula_undo_redo_and_wav_export_work() {
+        wte_reset(11);
+        assert_eq!(wte_can_undo(), 0);
+        assert_eq!(wte_can_redo(), 0);
+        assert!(wte_formula_preset_count() >= 8);
+        assert!(wte_formula_preset_name(0) > 0);
+        let expr_len = wte_formula_preset_expr(0);
+        assert!(expr_len > 0);
+        // Evaluate preset 0 directly from BYTES buffer
+        assert_eq!(wte_eval_formula(expr_len as u32), Gesture::Edit as i32);
+        assert_eq!(wte_can_undo(), 1);
+        assert_eq!(wte_undo(), 1);
+        assert_eq!(wte_can_redo(), 1);
+        assert_eq!(wte_redo(), 1);
+        // Invalid formula returns negative error length and writes message
+        put_text("sin(");
+        let err = wte_eval_formula(4);
+        assert!(err < 0);
+        assert!(!bytes((-err) as usize).is_empty());
+        // Export WAV starts with RIFF..WAVE header
+        let wav_len = wte_export_wav(48_000);
+        assert!(wav_len > 44);
+        let header = unsafe { std::slice::from_raw_parts(wte_bytes_ptr(), 12) };
+        assert_eq!(&header[0..4], b"RIFF");
+        assert_eq!(&header[8..12], b"WAVE");
     }
 }

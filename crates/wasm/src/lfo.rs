@@ -4,10 +4,16 @@
 use crate::ids::param_id_osc;
 use crate::{WasmHost, EXT_PCM_MAX};
 use bass_synth_dsp::factory_lfo::factory_lfo_shapes;
-use bass_synth_dsp::lfo_edit::{self, LfoEditOp, EDIT_REJECTED};
+use bass_synth_dsp::lfo_edit::{self, LfoEditOp, LfoQuickShape, LfoShapeClipboard, EDIT_REJECTED};
 use bass_synth_dsp::modulation::{LfoGraph, LFO_MAX_POINTS, LFO_TIME_DIVS, NUM_LFOS, SYNC_BEATS};
 use bass_synth_dsp::wavetable::{WT_FRAMES, WT_SIZE};
 use bass_synth_dsp::BassSynthEngine;
+use std::cell::RefCell;
+
+thread_local! {
+    static CLIPBOARD: RefCell<LfoShapeClipboard> = RefCell::new(LfoShapeClipboard::default());
+    static GRID_LINK: RefCell<[bool; NUM_LFOS]> = const { RefCell::new([false; NUM_LFOS]) };
+}
 
 fn ext(host: &WasmHost, len: usize) -> &[f32] {
     &host.ext_pcm[..len.min(EXT_PCM_MAX)]
@@ -28,6 +34,10 @@ pub unsafe extern "C" fn engine_lfo_edit(
 ) -> i32 {
     let host = &mut *ptr;
     match LfoEditOp::from_u32(op) {
+        Some(LfoEditOp::Grid) if (lfo as usize) < NUM_LFOS => {
+            let linked = GRID_LINK.with(|g| g.borrow()[lfo as usize]);
+            host.engine.lfo_set_grid_linked(lfo as usize, a, b, linked)
+        }
         Some(op) if (lfo as usize) < NUM_LFOS => host.engine.lfo_edit(lfo as usize, op, [a, b, c, d, e]),
         _ => EDIT_REJECTED,
     }
@@ -259,10 +269,93 @@ pub unsafe extern "C" fn engine_set_song_position(ptr: *mut WasmHost, beats: f64
     (*ptr).engine.set_song_position(beats);
 }
 
+/// Applies built-in quick shape `shape` (`LfoQuickShape` 0..=7) to LFO `lfo`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_quick_shape(ptr: *mut WasmHost, lfo: u32, shape: u32) -> i32 {
+    let Some(s) = LfoQuickShape::from_u32(shape) else {
+        return EDIT_REJECTED;
+    };
+    (*ptr).engine.lfo_apply_quick_shape(lfo as usize, s)
+}
+
+/// Copies LFO `lfo`'s current shape into the Rust LFO shape clipboard; returns 1 on success, -1 on error.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_copy_shape(ptr: *mut WasmHost, lfo: u32) -> i32 {
+    let Some(g) = (*ptr).engine.lfo_copy_shape(lfo as usize) else {
+        return EDIT_REJECTED;
+    };
+    CLIPBOARD.with(|c| c.borrow_mut().copy(&g));
+    1
+}
+
+/// Pastes the Rust LFO shape clipboard into LFO `lfo`; returns >0 when changed, 0 when unchanged, -1 when empty/invalid.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_paste_shape(ptr: *mut WasmHost, lfo: u32) -> i32 {
+    let Some(g) = CLIPBOARD.with(|c| c.borrow().paste()) else {
+        return EDIT_REJECTED;
+    };
+    (*ptr).engine.lfo_paste_shape(lfo as usize, &g)
+}
+
+/// Sets the Grid X/Y link toggle for LFO `lfo`; when enabled, snaps Grid Y to Grid X immediately.
+/// Returns 1 when linked, 0 when unlinked.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_set_grid_link(ptr: *mut WasmHost, lfo: u32, linked: u32) -> u32 {
+    let idx = lfo as usize;
+    if idx >= NUM_LFOS {
+        return 0;
+    }
+    let on = linked != 0;
+    GRID_LINK.with(|g| g.borrow_mut()[idx] = on);
+    if on {
+        let host = &mut *ptr;
+        if let Some(p) = host.engine.params.lfo_params.get(idx) {
+            let gx = p.graph.grid_x as f32;
+            host.engine.lfo_set_grid_linked(idx, gx, gx, true);
+        }
+    }
+    on as u32
+}
+
+/// Returns 1 when Grid X/Y link is enabled for LFO `lfo`, 0 otherwise.
+#[no_mangle]
+pub extern "C" fn engine_lfo_get_grid_link(lfo: u32) -> u32 {
+    let idx = lfo as usize;
+    if idx >= NUM_LFOS {
+        return 0;
+    }
+    GRID_LINK.with(|g| g.borrow()[idx]) as u32
+}
+
+/// Exports LFO `lfo`'s shape as UTF-8 JSON into the host text buffer (`engine_text_ptr`); returns byte length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_export_json(ptr: *mut WasmHost, lfo: u32) -> usize {
+    let host = &mut *ptr;
+    let Some(json) = host.engine.lfo_export_json(lfo as usize) else {
+        return 0;
+    };
+    if json.len() > host.text.len() {
+        host.text.resize(json.len(), 0);
+    }
+    host.text[..json.len()].copy_from_slice(json.as_bytes());
+    json.len()
+}
+
+/// Imports an LFO shape from `len` UTF-8 JSON bytes in the host text buffer (`engine_text_ptr`) into LFO `lfo`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_import_json(ptr: *mut WasmHost, lfo: u32, len: usize) -> i32 {
+    let host = &mut *ptr;
+    let n = len.min(host.text.len());
+    let Ok(json) = core::str::from_utf8(&host.text[..n]).map(str::to_owned) else {
+        return EDIT_REJECTED;
+    };
+    host.engine.lfo_import_json(lfo as usize, &json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{engine_create, engine_destroy, engine_get_param};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_text_ptr};
 
     #[test]
     fn an_lfo_shape_becomes_the_oscillators_wavetable() {
@@ -274,6 +367,39 @@ mod tests {
                 engine_lfo_to_wavetable(h, 0, 1) as f32
             );
             assert_eq!(engine_lfo_wavetable_apply(h, 99, 1), -1);
+            engine_destroy(h);
+        }
+    }
+
+    #[test]
+    fn quick_shape_clipboard_grid_link_and_json_exports() {
+        unsafe {
+            let h = engine_create(48_000.0);
+            assert!(engine_lfo_quick_shape(h, 0, LfoQuickShape::Square as u32) > 0);
+            assert_eq!(engine_lfo_quick_shape(h, 0, 99), EDIT_REJECTED);
+
+            // Copy LFO 0 -> Paste LFO 1
+            assert_eq!(engine_lfo_copy_shape(h, 0), 1);
+            assert!(engine_lfo_paste_shape(h, 1) > 0);
+
+            // Grid link synchronizes X and Y through engine_lfo_edit(Grid)
+            assert_eq!(engine_lfo_set_grid_link(h, 0, 1), 1);
+            assert_eq!(engine_lfo_get_grid_link(0), 1);
+            assert!(engine_lfo_edit(h, 0, LfoEditOp::Grid as u32, 8.0, 0.0, 0.0, 0.0, 0.0) > 0);
+            let g0 = (*h).engine.params.lfo_params[0].graph;
+            assert_eq!((g0.grid_x, g0.grid_y), (8, 8));
+
+            // JSON export -> import into LFO 2
+            let len = engine_lfo_export_json(h, 0);
+            assert!(len > 10);
+            let txt = core::str::from_utf8(core::slice::from_raw_parts(engine_text_ptr(h), len)).unwrap();
+            assert!(txt.contains("\"points\""));
+            assert!(engine_lfo_import_json(h, 2, len) > 0);
+            assert!(lfo_edit::same_points(
+                &(*h).engine.params.lfo_params[0].graph,
+                &(*h).engine.params.lfo_params[2].graph
+            ));
+
             engine_destroy(h);
         }
     }

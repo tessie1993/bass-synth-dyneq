@@ -1590,9 +1590,10 @@ pub enum ModSource {
     LfoY8 = 69,
     LfoY9 = 70,
     LfoY10 = 71,
+    VoiceMod = 72,
 }
 
-pub const NUM_MOD_SOURCES: usize = 72;
+pub const NUM_MOD_SOURCES: usize = 73;
 /// Audio outputs a voice reports as sources: OSC A/B/C, SUB, NOISE, FILTER 1/2.
 pub const NUM_FOLLOW_SOURCES: usize = 7;
 /// Source id of LFO 1's second output ("LFO n Y"): the Path curve's x, the chaos attractor's second axis.
@@ -1624,6 +1625,8 @@ pub enum SourceKind {
     /// A voice output, its last sample: OSC A/B/C, SUB, NOISE, FILTER 1/2.
     Follow(usize),
     LfoY(usize),
+    /// Per-voice calibration mod offset from `VoiceControlParams` (`-1..+1`, bipolar).
+    VoiceMod,
 }
 
 impl SourceKind {
@@ -1662,17 +1665,18 @@ impl ModSource {
             54 => SourceKind::VoiceIndex,
             n @ 55..=61 => SourceKind::Follow(n as usize - 55),
             n @ 62..=71 => SourceKind::LfoY(n as usize - 62),
+            72 => SourceKind::VoiceMod,
             35 => SourceKind::ActiveVoices,
             _ => SourceKind::None,
         }
     }
 
     /// Signed sources: -1..1 (stored as 0.5 + x / 2), resting at 0 so a row adds nothing at rest. Pitch bend,
-    /// MPE X and the oscillator / filter outputs.
+    /// MPE X, oscillator / filter outputs, and per-voice calibration mod.
     pub fn is_bipolar(self) -> bool {
         matches!(
             self.kind(),
-            SourceKind::PitchBend | SourceKind::NoteExpr(0) | SourceKind::Follow(_)
+            SourceKind::PitchBend | SourceKind::NoteExpr(0) | SourceKind::Follow(_) | SourceKind::VoiceMod
         )
     }
 }
@@ -1751,6 +1755,7 @@ impl ModSource {
             69 => Self::LfoY8,
             70 => Self::LfoY9,
             71 => Self::LfoY10,
+            72 => Self::VoiceMod,
             _ => Self::None,
         }
     }

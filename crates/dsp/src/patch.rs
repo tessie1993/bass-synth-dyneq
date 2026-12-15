@@ -6,7 +6,7 @@ use crate::BassSynthEngine;
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 55] = [
+const PARAM_RANGES: [(u32, u32); 60] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -63,6 +63,11 @@ const PARAM_RANGES: [(u32, u32); 55] = [
     (SX, SX + SX_N),
     (SX + SX_STRIDE, SX + SX_STRIDE + SX_N),
     (SX + 2 * SX_STRIDE, SX + 2 * SX_STRIDE + SX_N),
+    (8000, 8003),
+    (8010, 8038),
+    (8050, 8058),
+    (8100, 8106),
+    (8108, 8179),
 ];
 
 const SX: u32 = crate::sample_play::PARAM_BASE;
@@ -116,6 +121,7 @@ impl BassSynthEngine {
         self.all_notes_off();
         self.reset_audit_additions();
         self.reset_mixer_additions();
+        self.reset_companion();
         self.reset_lfo_graphs();
         self.params.fx_params.reset_x2();
         self.params.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;

@@ -27,6 +27,8 @@ use delay_line::DelayLine;
 use latency::LatComp;
 use mix::dry_wet;
 
+pub const NUM_DIST_TYPES: usize = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DistType {
@@ -42,6 +44,10 @@ pub enum DistType {
     Asym = 9,
     Rectify = 10,
     SineShaper = 11,
+    Diode2 = 12,
+    StompBox = 13,
+    TapeSat = 14,
+    SoftSat = 15,
 }
 
 impl DistType {
@@ -58,8 +64,16 @@ impl DistType {
             9 => Self::Asym,
             10 => Self::Rectify,
             11 => Self::SineShaper,
+            12 => Self::Diode2,
+            13 => Self::StompBox,
+            14 => Self::TapeSat,
+            15 => Self::SoftSat,
             _ => Self::Tube,
         }
+    }
+
+    pub fn from_index(v: usize) -> Self {
+        Self::from_u8(v.min(NUM_DIST_TYPES - 1) as u8)
     }
 }
 
@@ -519,7 +533,7 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
     };
     match id {
         270 | 275 | 280 | 283 => on(None),
-        271 => step(0.0, 11.0, Some(M_DIST)),
+        271 => step(0.0, (NUM_DIST_TYPES - 1) as f32, Some(M_DIST)),
         1420..=1430 => step(0.0, 4.0, Some((id - 1420) as u8)),
         1440..=1484 if (id - 1440) % 5 == 0 && !FX_EXT[(id - 1440) as usize].3 => on(None),
         2000..=2199 => {
@@ -1933,7 +1947,12 @@ impl FxRack {
         };
         let lopsided = matches!(
             kind,
-            DistType::Tube | DistType::Diode | DistType::Asym | DistType::Rectify
+            DistType::Tube
+                | DistType::Diode
+                | DistType::Asym
+                | DistType::Rectify
+                | DistType::Diode2
+                | DistType::StompBox
         );
         let pole = 1.0 - TAU * DIST_DC_HZ / sr;
         for ch in 0..2 {
@@ -2627,6 +2646,38 @@ fn apply_distortion(x: f32, kind: DistType, drive: f32) -> f32 {
             (g + (g.abs() - g) * (0.5 + 0.5 * drive)) * 0.8
         }
         DistType::SineShaper => (PI * (x * (1.0 + drive * 8.0)).tanh()).sin() * 0.85,
+        DistType::Diode2 => {
+            let g = x * (1.0 + drive * 12.0);
+            let shaped = if g >= 0.0 {
+                let s = g * 1.4;
+                (s / (1.0 + s.abs())).min(0.88)
+            } else {
+                let s = g * 0.75;
+                (s * 1.1).tanh() * 0.95
+            };
+            flush_denormal(shaped / (1.0 + drive * 0.9))
+        }
+        DistType::StompBox => {
+            let g = x * (1.0 + drive * 16.0);
+            let shaped = if g >= 0.0 {
+                (g * 1.35).tanh().clamp(0.0, 0.78)
+            } else {
+                let a = -g;
+                -((a / (1.0 + 0.65 * a)).min(0.95))
+            };
+            flush_denormal(shaped * 0.9 / (1.0 + drive * 0.85))
+        }
+        DistType::TapeSat => {
+            let g = x * (1.0 + drive * 6.0);
+            let t = g.tanh();
+            let soft = g / (1.0 + 0.35 * g * g);
+            flush_denormal((0.65 * t + 0.35 * soft) / (1.0 + drive * 0.6))
+        }
+        DistType::SoftSat => {
+            let g = x * (1.0 + drive * 5.0);
+            let shaped = g / (1.0 + g.abs() * 0.85 + 0.15 * g * g);
+            flush_denormal(shaped * 1.15 / (1.0 + drive * 0.45))
+        }
     }
 }
 
@@ -3434,12 +3485,59 @@ mod tests {
 
     #[test]
     fn asymmetric_shapers_leave_no_dc() {
-        for kind in [DistType::Tube, DistType::Diode, DistType::Asym, DistType::Rectify] {
+        for kind in [
+            DistType::Tube,
+            DistType::Diode,
+            DistType::Asym,
+            DistType::Rectify,
+            DistType::Diode2,
+            DistType::StompBox,
+        ] {
             let (_, dc) = alias_and_dc_db(dist_rack(kind, 0.8));
             assert!(dc < -50.0, "{kind:?}: DC at {dc:.1} dB");
         }
         let (_, bare_dc) = alias_and_dc_db(|x| apply_distortion(x, DistType::Asym, 0.8));
         assert!(bare_dc > -20.0, "the bare asym curve has DC at {bare_dc:.1} dB");
+    }
+
+    #[test]
+    fn new_distortion_modes_are_finite_distinct_and_bounded() {
+        let modes = [
+            DistType::Diode2,
+            DistType::StompBox,
+            DistType::TapeSat,
+            DistType::SoftSat,
+        ];
+        for (idx, &kind) in modes.iter().enumerate() {
+            assert_eq!(DistType::from_u8(12 + idx as u8), kind);
+            assert_eq!(DistType::from_index(12 + idx), kind);
+            let mut rack = FxRack::new(SR);
+            let mut p = bare();
+            p.dist_enabled = true;
+            p.dist_type = kind;
+            p.dist_drive = 0.75;
+            p.dist_mix = 1.0;
+            let mut energy = 0.0_f32;
+            for i in 0..512 {
+                let s = 0.6 * (TAU * 220.0 * i as f32 / SR).sin();
+                let (l, r) = rack.process_sample(s, s, &p, 0.0);
+                assert!(l.is_finite() && r.is_finite());
+                assert!(l.abs() <= 1.5 && r.abs() <= 1.5);
+                energy += l * l;
+            }
+            assert!(energy > 0.1, "{kind:?} produced silence");
+        }
+        // TapeSat and SoftSat are odd-symmetric; Diode2 and StompBox are asymmetric
+        for &odd in &[DistType::TapeSat, DistType::SoftSat] {
+            let pos = apply_distortion(0.6, odd, 0.7);
+            let neg = apply_distortion(-0.6, odd, 0.7);
+            assert!((pos + neg).abs() < 1e-5, "{odd:?} should be odd-symmetric");
+        }
+        for &asym in &[DistType::Diode2, DistType::StompBox] {
+            let pos = apply_distortion(0.6, asym, 0.7);
+            let neg = apply_distortion(-0.6, asym, 0.7);
+            assert!((pos + neg).abs() > 1e-3, "{asym:?} should be asymmetric");
+        }
     }
 
     #[test]

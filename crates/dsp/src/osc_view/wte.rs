@@ -81,6 +81,9 @@ ops! {
     LevelsToAll = "Levels To All Frames",
     PhasesToAll = "Phases To All Frames",
     Blur = "Blur Levels Across Frames",
+    RemoveDC = "Remove DC",
+    PhaseAlign = "Phase Align",
+    XFadeEdges = "X-Fade Edges",
     ScopeAll = "ALL FRAMES",
     RangeSelect = "RANGE",
     MaskAll = "ALL H",
@@ -106,11 +109,16 @@ ops! {
     BrushCurve = "CURVED",
     BrushNudge = "NUDGE",
     BrushMirror = "MIRROR",
+    SortByBrightness = "Sort By Brightness",
+    SortByRms = "Sort By RMS",
+    SortByPeak = "Sort By Peak",
+    SortByFundamental = "Sort By Fundamental",
+    SortReverse = "Sort Reverse",
 }
 
 /// First op of each group the shell lays out: harmonic menu, fill buttons, frame menu, morph modes, process menu,
-/// toggles and view steps, brushes; then the op count.
-pub const WTE_GROUPS: [(&str, WteOp); 7] = [
+/// toggles and view steps, brushes, sort menu; then the op count.
+pub const WTE_GROUPS: [(&str, WteOp); 8] = [
     ("WTE_HARM", WteOp::ClearAll),
     ("WTE_FILL", WteOp::FillSaw),
     ("WTE_FRAME", WteOp::KeyFrame),
@@ -118,6 +126,7 @@ pub const WTE_GROUPS: [(&str, WteOp); 7] = [
     ("WTE_PROCESS", WteOp::NormalizeEach),
     ("WTE_TOGGLE", WteOp::ScopeAll),
     ("WTE_BRUSH", WteOp::BrushFlat),
+    ("WTE_SORT", WteOp::SortByBrightness),
 ];
 /// What a frame is, by `is_key`: made from its neighbours, or a key frame.
 pub const WTE_FRAME_KINDS: [&str; 2] = ["MORPH", "KEY"];
@@ -282,6 +291,20 @@ pub(super) enum Drag {
     Overview,
 }
 
+/// Maximum number of undo snapshots retained by `WtEdit`.
+const WTE_UNDO_CAP: usize = 32;
+
+#[derive(Clone)]
+struct WteSnap {
+    lv: Vec<f32>,
+    ph: Vec<f32>,
+    key: Vec<bool>,
+    morph: u32,
+    cur: usize,
+    sel: (usize, usize),
+    anchor: usize,
+}
+
 pub struct WtEdit {
     pub(super) lv: Vec<f32>,
     pub(super) ph: Vec<f32>,
@@ -320,6 +343,8 @@ pub struct WtEdit {
     /// frame starts from it while the frame still holds them.
     pub(super) drawn: Option<(usize, Vec<f32>, Vec<f32>, Vec<f32>)>,
     rng: Rng,
+    undo_stack: Vec<WteSnap>,
+    redo_stack: Vec<WteSnap>,
 }
 
 impl Clone for WtEdit {
@@ -374,6 +399,8 @@ impl WtEdit {
             wave: vec![0.0; WTE_CYCLE],
             drawn: None,
             rng: Rng::new(1),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -577,6 +604,7 @@ impl WtEdit {
         if n == m {
             return false;
         }
+        self.push_undo();
         let old = self.played();
         let mut lv = vec![0.0; n * WTE_BINS];
         let mut ph = vec![0.0; n * WTE_BINS];
@@ -595,6 +623,139 @@ impl WtEdit {
         self.cur = self.cur.min(n - 1);
         self.select(self.cur);
         true
+    }
+
+    fn snapshot(&self) -> WteSnap {
+        WteSnap {
+            lv: self.lv.clone(),
+            ph: self.ph.clone(),
+            key: self.key.clone(),
+            morph: self.morph,
+            cur: self.cur,
+            sel: self.sel,
+            anchor: self.anchor,
+        }
+    }
+
+    fn push_snap(&mut self, snap: WteSnap) {
+        if self.undo_stack.len() >= WTE_UNDO_CAP {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snap);
+        self.redo_stack.clear();
+    }
+
+    pub(super) fn push_undo(&mut self) {
+        let snap = self.snapshot();
+        self.push_snap(snap);
+    }
+
+    fn restore(&mut self, snap: WteSnap) {
+        self.lv = snap.lv;
+        self.ph = snap.ph;
+        self.key = snap.key;
+        self.morph = snap.morph;
+        let n = self.frames();
+        self.cur = snap.cur.min(n - 1);
+        self.sel = (snap.sel.0.min(n - 1), snap.sel.1.min(n - 1));
+        self.anchor = snap.anchor.min(n - 1);
+        self.strip_first = self.strip_first.min((n - 1) as f32);
+        self.drawn = None;
+        self.follow = true;
+    }
+
+    /// True when an undo step is available.
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    /// True when a redo step is available.
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Restores the previous wavetable snapshot; returns true if state changed.
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur = self.snapshot();
+        if self.redo_stack.len() >= WTE_UNDO_CAP {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(cur);
+        self.restore(prev);
+        true
+    }
+
+    /// Re-applies a previously undone wavetable snapshot; returns true if state changed.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur = self.snapshot();
+        if self.undo_stack.len() >= WTE_UNDO_CAP {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(cur);
+        self.restore(next);
+        true
+    }
+
+    /// Evaluates a mathematical formula across all frames and samples, pushing an undo snapshot on success.
+    pub fn eval_formula(&mut self, expr: &str) -> Result<(), String> {
+        let compiled = super::wte_formula::CompiledFormula::compile(expr)?;
+        self.push_undo();
+        let n = self.frames();
+        let mut waves = vec![vec![0.0_f32; WTE_CYCLE]; n];
+        let mut peak = 0.0_f32;
+        let mut rng_state: u64 = 0x517C_C1B7_2722_0A95;
+        let (mut l_cur, mut p_cur) = (vec![0.0; WTE_BINS], vec![0.0; WTE_BINS]);
+        let mut existing = vec![0.0_f32; WTE_CYCLE];
+        for f in 0..n {
+            self.frame_into(f, &mut l_cur, &mut p_cur);
+            self.fft.synth(&l_cur, &p_cur, &mut existing);
+            let z = if n > 1 { f as f64 / (n - 1) as f64 } else { 0.0 };
+            let w = f as f64;
+            for i in 0..WTE_CYCLE {
+                let q = i as f64 / WTE_CYCLE as f64;
+                let x = 2.0 * q - 1.0;
+                let vars = super::wte_formula::FormulaVars {
+                    x,
+                    y: existing[i] as f64,
+                    z,
+                    w,
+                    q,
+                };
+                let s = compiled.eval_f32(&vars, &mut rng_state);
+                waves[f][i] = s;
+                peak = peak.max(s.abs());
+            }
+        }
+        let scale = if peak > 1.0 { 1.0 / peak } else { 1.0 };
+        let (mut lv, mut ph) = (vec![0.0; WTE_BINS], vec![0.0; WTE_BINS]);
+        for (f, wave) in waves.iter_mut().enumerate() {
+            if scale != 1.0 {
+                for s in wave.iter_mut() {
+                    *s *= scale;
+                }
+            }
+            self.fft.analyze(wave, &mut lv, &mut ph);
+            for v in &mut lv {
+                *v = v.clamp(0.0, 1.0);
+            }
+            self.put(f, &lv, &ph);
+            self.key[f] = true;
+        }
+        self.drawn = None;
+        Ok(())
+    }
+
+    /// Exports all frames as a flat mono PCM buffer (`frames() * WTE_CYCLE` samples).
+    pub fn export_mono_pcm(&mut self) -> Vec<f32> {
+        let mut out = vec![0.0_f32; self.frames() * WTE_CYCLE];
+        self.table(&mut out);
+        out
     }
 
     /// The frames a process op works on: every key frame, or the current frame (a key from now on).
@@ -639,6 +800,15 @@ impl WtEdit {
 
     /// Runs `op` (see `WTE_OPS`); Edit when the table changed, View when only the editor's view did.
     pub fn run(&mut self, op: WteOp) -> super::Gesture {
+        let before = self.snapshot();
+        let g = self.run_inner(op);
+        if g == super::Gesture::Edit {
+            self.push_snap(before);
+        }
+        g
+    }
+
+    fn run_inner(&mut self, op: WteOp) -> super::Gesture {
         use super::Gesture::{Edit, None as Nothing, View};
         use WteOp::*;
         let (lo, hi) = self.sel;
@@ -860,6 +1030,89 @@ impl WtEdit {
                 }
                 Edit
             }
+            RemoveDC => {
+                for f in self.targets() {
+                    self.reshape(f, |w| {
+                        let mean = w.iter().sum::<f32>() / w.len().max(1) as f32;
+                        for s in w.iter_mut() {
+                            *s -= mean;
+                        }
+                    });
+                }
+                self.drawn = None;
+                Edit
+            }
+            PhaseAlign => {
+                for f in self.targets() {
+                    let r = f * WTE_BINS..(f + 1) * WTE_BINS;
+                    let p0 = self.ph[r.start];
+                    for (bin, p) in self.ph[r].iter_mut().enumerate() {
+                        *p = (*p - (bin + 1) as f32 * p0).rem_euclid(1.0);
+                    }
+                }
+                self.drawn = None;
+                Edit
+            }
+            XFadeEdges => {
+                let e = self.edge().min(WTE_CYCLE / 4).max(1);
+                for f in self.targets() {
+                    self.reshape(f, |w| {
+                        let len = w.len();
+                        let orig = w.to_vec();
+                        for i in 0..e {
+                            let alpha = 0.5 * (1.0 - i as f32 / e as f32);
+                            let a = orig[i];
+                            let b = orig[len - 1 - i];
+                            w[i] = a * (1.0 - alpha) + b * alpha;
+                            w[len - 1 - i] = b * (1.0 - alpha) + a * alpha;
+                        }
+                    });
+                }
+                self.drawn = None;
+                Edit
+            }
+            SortByBrightness | SortByRms | SortByPeak | SortByFundamental | SortReverse => {
+                if n < 2 {
+                    return Nothing;
+                }
+                let old_cur = self.cur;
+                let mut order: Vec<usize> = (0..n).collect();
+                if op == SortReverse {
+                    order.reverse();
+                } else {
+                    let old = self.played();
+                    let keys: Vec<f32> = match op {
+                        SortByBrightness => old
+                            .iter()
+                            .map(|(l, _)| {
+                                let sum: f32 = l.iter().copied().sum();
+                                if sum <= 1e-9 {
+                                    0.0
+                                } else {
+                                    let weighted: f32 = l.iter().enumerate().map(|(h, &v)| (h + 1) as f32 * v).sum();
+                                    weighted / sum
+                                }
+                            })
+                            .collect(),
+                        SortByRms => old
+                            .iter()
+                            .map(|(l, _)| (0.5 * l.iter().map(|&v| v * v).sum::<f32>()).sqrt())
+                            .collect(),
+                        SortByPeak => (0..n).map(|f| self.peak(f)).collect(),
+                        SortByFundamental => old.iter().map(|(l, _)| l[0]).collect(),
+                        _ => unreachable!(),
+                    };
+                    order.sort_by(|&a, &b| keys[a].total_cmp(&keys[b]));
+                }
+                if order.iter().copied().eq(0..n) {
+                    return Nothing;
+                }
+                self.rebuild(&order, None, true);
+                let new_cur = order.iter().position(|&o| o == old_cur).unwrap_or(0);
+                self.select(new_cur);
+                self.drawn = None;
+                Edit
+            }
             ScopeAll => toggle(&mut self.scope_all),
             RangeSelect => toggle(&mut self.range_mode),
             SnapQuarters => toggle(&mut self.snap),
@@ -892,7 +1145,7 @@ impl WtEdit {
                 };
                 View
             }
-            _ if op as u8 >= BrushFlat as u8 => {
+            _ if (BrushFlat as u8..=BrushMirror as u8).contains(&(op as u8)) => {
                 self.brush = BRUSHES[(op as u8 - BrushFlat as u8) as usize];
                 View
             }
@@ -978,7 +1231,7 @@ impl WtEdit {
             MorphCrossfade | MorphSpectral | MorphZeroFund | MorphZeroAll => {
                 pick(MorphCrossfade, (self.morph - WT_MORPH_CROSSFADE) as usize)
             }
-            _ if op as u8 >= BrushFlat as u8 => pick(BrushFlat, self.brush as usize),
+            _ if (BrushFlat as u8..=BrushMirror as u8).contains(&(op as u8)) => pick(BrushFlat, self.brush as usize),
             _ => false,
         }
     }
@@ -1076,6 +1329,7 @@ impl WtEdit {
         } else {
             e.key.fill(true);
         }
+        self.push_undo();
         self.lv = e.lv;
         self.ph = e.ph;
         self.key = e.key;

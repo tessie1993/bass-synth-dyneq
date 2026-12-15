@@ -658,3 +658,122 @@ fn a_table_read_from_pcm_keeps_its_frames_or_its_morph_keys() {
     assert!((d.frame(0).0[0] - 1.0).abs() < 1e-3, "harmonic 1 of a 64-sample cycle");
     assert!(!d.import(&m, 256, 48, 0, 256) && !d.import(&m[..10], 1, 64, 0, 1));
 }
+
+#[test]
+fn process_ops_remove_dc_phase_align_and_xfade_edges() {
+    let mut d = WtEdit::default();
+    d.select(0);
+    // Shift fundamental phase to 0.37 and verify PhaseAlign zeroes fundamental phase
+    d.set(Row::Levels, 0, 1.0);
+    d.set(Row::Phases, 0, 0.37);
+    d.set(Row::Levels, 1, 0.5);
+    d.set(Row::Phases, 1, 0.85);
+    let rel_before = (d.frame(0).1[1] - 2.0 * d.frame(0).1[0]).rem_euclid(1.0);
+    assert_eq!(d.run(WteOp::PhaseAlign), Gesture::Edit);
+    let (_, ph) = d.frame(0);
+    assert!(
+        ph[0].min(1.0 - ph[0]) < 1e-5,
+        "fundamental phase aligned to 0: {}",
+        ph[0]
+    );
+    let rel_after = (ph[1] - 2.0 * ph[0]).rem_euclid(1.0);
+    assert!(
+        (rel_before - rel_after).abs() < 1e-4,
+        "relative harmonic phase preserved"
+    );
+
+    // RemoveDC leaves zero-mean cycle
+    assert_eq!(d.run(WteOp::RemoveDC), Gesture::Edit);
+    let w = cycle(&d, 0);
+    let mean = w.iter().sum::<f32>() / w.len() as f32;
+    assert!(mean.abs() < 1e-4, "mean after RemoveDC = {mean}");
+
+    // XFadeEdges smooths discontinuity between end and start of cycle
+    d.run(WteOp::ClearAll);
+    d.eval_formula("x").unwrap(); // ramp from -1 to +1 has jump of ~2 at boundary
+    let w_before = cycle(&d, 0);
+    let jump_before = (w_before[0] - w_before[WTE_CYCLE - 1]).abs();
+    assert_eq!(d.run(WteOp::XFadeEdges), Gesture::Edit);
+    let w_after = cycle(&d, 0);
+    let jump_after = (w_after[0] - w_after[WTE_CYCLE - 1]).abs();
+    assert!(
+        jump_after < jump_before * 0.5,
+        "edge jump reduced: before={jump_before}, after={jump_after}"
+    );
+}
+
+#[test]
+fn sort_ops_order_frames_by_metric_and_reverse() {
+    let mut d = WtEdit::blank(4);
+    // Frame 0: harmonic 10 (brightest), low amp 0.2
+    // Frame 1: harmonic 1 (darkest), high amp 0.9
+    // Frame 2: harmonic 4, amp 0.5
+    // Frame 3: harmonic 2, amp 0.7
+    let specs = [(9, 0.2_f32), (0, 0.9), (3, 0.5), (1, 0.7)];
+    for (f, &(bin, amp)) in specs.iter().enumerate() {
+        d.select(f);
+        d.set(Row::Levels, bin, amp);
+    }
+
+    // Sort by brightness: harmonic 1, 2, 4, 10
+    assert_eq!(d.run(WteOp::SortByBrightness), Gesture::Edit);
+    let bins: Vec<usize> = (0..4).map(|f| peak_bin(&d, f)).collect();
+    assert_eq!(bins, vec![0, 1, 3, 9]);
+
+    // Sort by RMS: amp 0.2, 0.5, 0.7, 0.9
+    assert_eq!(d.run(WteOp::SortByRms), Gesture::Edit);
+    let amps: Vec<f32> = (0..4)
+        .map(|f| d.frame(f).0.iter().copied().fold(0.0_f32, f32::max))
+        .collect();
+    assert!(amps.windows(2).all(|w| w[0] <= w[1] + 1e-4), "RMS sorted: {amps:?}");
+
+    // Sort by Peak: also monotonic by amp
+    assert_eq!(d.run(WteOp::SortReverse), Gesture::Edit);
+    assert_eq!(d.run(WteOp::SortByPeak), Gesture::Edit);
+    let peaks: Vec<f32> = (0..4)
+        .map(|f| cycle(&d, f).iter().fold(0.0_f32, |m, v| m.max(v.abs())))
+        .collect();
+    assert!(peaks.windows(2).all(|w| w[0] <= w[1] + 1e-3), "Peak sorted: {peaks:?}");
+
+    // Sort by Fundamental: frame with bin 0 (amp 0.9) ends up last
+    assert_eq!(d.run(WteOp::SortByFundamental), Gesture::Edit);
+    assert_eq!(peak_bin(&d, 3), 0);
+}
+
+#[test]
+fn formula_eval_undo_redo_and_export_mono_pcm() {
+    let mut d = WtEdit::default();
+    assert!(!d.can_undo() && !d.can_redo());
+    let orig_f0 = d.frame(0).0;
+
+    // Formula evaluation succeeds and pushes undo
+    assert!(d.eval_formula("sin(pi * x * (1 + floor(z * 3)))").is_ok());
+    assert!(d.can_undo() && !d.can_redo());
+    assert_ne!(d.frame(0).0, orig_f0);
+    // Frame 0 is fundamental sine (bin 0 near 1.0)
+    assert!((d.frame(0).0[0] - 1.0).abs() < 0.02);
+
+    // Invalid formula returns Err and does not corrupt state
+    let after_formula = d.frame(0).0;
+    assert!(d.eval_formula("sin(x + )").is_err());
+    assert_eq!(d.frame(0).0, after_formula);
+
+    // Undo restores original; redo restores formula result
+    assert!(d.undo());
+    assert_eq!(d.frame(0).0, orig_f0);
+    assert!(d.can_redo());
+    assert!(d.redo());
+    assert_eq!(d.frame(0).0, after_formula);
+    assert!(!d.can_redo());
+
+    // View-only op does not clear redo or pollute undo
+    assert!(d.undo());
+    assert_eq!(d.run(WteOp::DbScale), Gesture::View);
+    assert!(d.can_redo());
+
+    // Export mono PCM matches frames * WTE_CYCLE and is finite
+    let pcm = d.export_mono_pcm();
+    assert_eq!(pcm.len(), d.frames() * WTE_CYCLE);
+    assert!(pcm.iter().all(|v| v.is_finite()));
+    assert!(pcm.iter().any(|v| v.abs() > 0.1));
+}
