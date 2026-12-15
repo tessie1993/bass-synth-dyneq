@@ -217,6 +217,25 @@ mod tests {
     }
 
     #[test]
+    fn dist_shape_covers_new_distortion_modes() {
+        for kind in [
+            DistType::Diode2,
+            DistType::StompBox,
+            DistType::TapeSat,
+            DistType::SoftSat,
+        ] {
+            let mut p = FxParams::default();
+            p.dist_type = kind;
+            p.dist_drive = 0.7;
+            let c = curve(&p, FxCurve::DistShape, 65);
+            assert!(c.iter().all(|v| v.is_finite() && v.abs() <= 1.2));
+            assert!((c[48] - apply_distortion(0.5, kind, 0.7)).abs() < 1e-6);
+            assert!((c[16] - apply_distortion(-0.5, kind, 0.7)).abs() < 1e-6);
+            assert!(c[64] > c[0], "{kind:?} transfer curve should rise across -1..1");
+        }
+    }
+
+    #[test]
     fn eq_curve_matches_a_sine_through_the_rack_eq() {
         let mut p = FxParams::default();
         p.ext[X_EQ + 3] = 9.0;

@@ -30,12 +30,23 @@ pub struct Sample {
 /// One LFO graph point: x, y (0 at the bottom), curve -1..1.
 pub type Point = [f64; 3];
 
+/// A duplicate FX rack slot mapped to an independent copy (`FXS` patch line).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FxCopy {
+    pub kind: u8,
+    pub bus: u8,
+    pub after: u8,
+    pub params: Vec<(u32, f64)>,
+}
+
 #[derive(Default)]
 pub struct Mapped {
     pub params: Vec<(u32, f64)>,
     pub graphs: Vec<(usize, Vec<Point>)>,
     /// (matrix slot, aux, x/y/tension points) of a row's custom source or aux curve.
     pub curves: Vec<(usize, bool, Vec<Point>)>,
+    /// Duplicate FX instances mapped to `SlotRack::copies` (`FXS` lines).
+    pub fx_copies: Vec<FxCopy>,
     /// (oscillator, the table's frames at their own count, up to 256)
     pub wavetables: Vec<(usize, Frames)>,
     pub samples: Vec<Sample>,
@@ -83,6 +94,24 @@ impl Mapped {
                 let mut s = format!("M{}{}=1,0,0,0,0,0", if *aux { 'A' } else { 'C' }, slot);
                 for p in pts {
                     s.push_str(&format!(";{},{},{}", p[0], p[1], p[2]));
+                }
+                s
+            })
+            .collect()
+    }
+
+    /// Patch lines (`FXS<i>=kind,bus,after,id:value,...`) for duplicate FX instances.
+    pub fn fx_copy_lines(&self) -> Vec<String> {
+        use bass_synth_dsp::fx::slots::{kind_ids, LINE_PREFIX};
+        self.fx_copies
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut s = format!("{LINE_PREFIX}{i}={},{},{}", c.kind, c.bus, c.after);
+                for id in kind_ids(c.kind) {
+                    if let Some(&(_, v)) = c.params.iter().find(|p| p.0 == id) {
+                        s.push_str(&format!(",{}:{}", id, v as f32));
+                    }
                 }
                 s
             })
@@ -2583,13 +2612,19 @@ fn map_global(ctx: &mut Mapped, data: &Map) {
     leftovers(ctx, "Global0", pp, &used);
 }
 
-/// Where an effect of the file landed: (type, position in its rack).
+/// Where an effect of the file landed: (type, position in its rack, whether it is a copy).
 struct Placed {
     ty: String,
     pos: usize,
+    is_copy: bool,
 }
 
-fn map_fx_entry(ctx: &mut Mapped, r: usize, entry: &Map, taken: &mut Vec<u32>) -> Option<u32> {
+enum FxPlaced {
+    Primary(u32, String),
+    Copy(String),
+}
+
+fn map_fx_entry(ctx: &mut Mapped, r: usize, entry: &Map, taken: &mut Vec<u32>, last_primary: u8) -> Option<FxPlaced> {
     let ty = entry
         .iter()
         .find(|(k, v)| k.starts_with("FX") && v.as_map().is_some())
@@ -2606,8 +2641,41 @@ fn map_fx_entry(ctx: &mut Mapped, r: usize, entry: &Map, taken: &mut Vec<u32>) -
         return None;
     };
     if taken.contains(&spec.m) {
-        ctx.unsupported(&path, "second instance of this effect (one per rack here)");
-        return None;
+        let kind = spec.m as u8;
+        if !bass_synth_dsp::fx::slots::copyable(kind) {
+            ctx.unsupported(&path, "second instance of this effect cannot be copied");
+            return None;
+        }
+        if ctx.fx_copies.len() >= bass_synth_dsp::fx::slots::MAX_COPIES {
+            ctx.unsupported(&path, "duplicate effect exceeds maximum copy limit (8)");
+            return None;
+        }
+        let mut sub = Mapped::default();
+        let mut used = apply_keys(&mut sub, &path, pp, spec.keys, 0);
+        if spec.m == 8 && pp.num_or("kParamRatio", 0.0) >= COMP_LIMIT_RATIO {
+            sub.set(2167, 2.0);
+        }
+        for &(id, v) in spec.fixed {
+            sub.set(id, v);
+        }
+        used.push("kParamEnable");
+        let bypass = !pp.undef("kParamEnable") && pp.num_or("kParamEnable", f64::NAN) < 0.5;
+        sub.set(2000 + spec.m, if bypass { 1.0 } else { 0.0 });
+        sub.applied();
+        leftovers(&mut sub, &path, pp, &used);
+        let params: Vec<(u32, f64)> = bass_synth_dsp::fx::slots::kind_ids(kind)
+            .filter_map(|id| sub.get(id).map(|v| (id, v)))
+            .collect();
+        ctx.fx_copies.push(FxCopy {
+            kind,
+            bus: r as u8,
+            after: last_primary,
+            params,
+        });
+        ctx.report.applied += sub.report.applied;
+        ctx.report.approximated.extend(sub.report.approximated);
+        ctx.report.unsupported.extend(sub.report.unsupported);
+        return Some(FxPlaced::Copy(ty.into()));
     }
     taken.push(spec.m);
     let mut used = apply_keys(ctx, &path, pp, spec.keys, 0);
@@ -2624,7 +2692,7 @@ fn map_fx_entry(ctx: &mut Mapped, r: usize, entry: &Map, taken: &mut Vec<u32>) -
     ctx.set(2032 + spec.m, r as f64);
     ctx.applied();
     leftovers(ctx, &path, pp, &used);
-    Some(spec.m)
+    Some(FxPlaced::Primary(spec.m, ty.into()))
 }
 
 /// FX racks; returns where each effect of the file landed, for matrix destinations.
@@ -2636,17 +2704,22 @@ fn map_fx(ctx: &mut Mapped, data: &Map) -> Vec<Placed> {
             Some(Value::Arr(a)) => a.as_slice(),
             _ => &[],
         };
+        let mut last_primary = bass_synth_dsp::fx::slots::HEAD;
         for (pos, entry) in list.iter().enumerate() {
             let Some(entry) = entry.as_map() else { continue };
-            if map_fx_entry(ctx, r, entry, &mut taken).is_some() {
-                let ty = entry
-                    .iter()
-                    .find(|(k, v)| k.starts_with("FX") && v.as_map().is_some())
-                    .map(|e| e.0);
-                placed.push(Placed {
-                    ty: ty.unwrap_or("").into(),
-                    pos,
-                });
+            match map_fx_entry(ctx, r, entry, &mut taken, last_primary) {
+                Some(FxPlaced::Primary(m, ty)) => {
+                    last_primary = m as u8;
+                    placed.push(Placed {
+                        ty,
+                        pos,
+                        is_copy: false,
+                    });
+                }
+                Some(FxPlaced::Copy(ty)) => {
+                    placed.push(Placed { ty, pos, is_copy: true });
+                }
+                None => {}
             }
         }
     }
@@ -2682,15 +2755,38 @@ fn map_fx(ctx: &mut Mapped, data: &Map) -> Vec<Placed> {
     placed
 }
 
-fn matrix_dest(row: &Map, placed: &[Placed]) -> Option<Dest> {
-    let ty = row.get("destModuleTypeString").filter(|v| v.truthy())?.js_string();
+enum MatrixDest {
+    Found(Dest),
+    CopyTarget,
+    Missing,
+}
+
+fn matrix_dest(row: &Map, placed: &[Placed]) -> MatrixDest {
+    let Some(ty) = row
+        .get("destModuleTypeString")
+        .filter(|v| v.truthy())
+        .map(Value::js_string)
+    else {
+        return MatrixDest::Missing;
+    };
     let p = row.get("destModuleParamName").map(Value::js_string).unwrap_or_default();
     let mi = nz(row.num_or("destModuleID", f64::NAN), 0.0);
     if let Some(d) = synth_dest(&ty, &p, mi) {
-        return d;
+        return d.map_or(MatrixDest::Missing, MatrixDest::Found);
     }
-    let d = fx_dest(&ty, &p)?;
-    placed.iter().any(|pl| pl.ty == ty && pl.pos as f64 == mi).then_some(d)
+    let Some(d) = fx_dest(&ty, &p) else {
+        return MatrixDest::Missing;
+    };
+    if placed
+        .iter()
+        .any(|pl| !pl.is_copy && pl.ty == ty && pl.pos as f64 == mi)
+    {
+        MatrixDest::Found(d)
+    } else if placed.iter().any(|pl| pl.is_copy && pl.ty == ty && pl.pos as f64 == mi) {
+        MatrixDest::CopyTarget
+    } else {
+        MatrixDest::Missing
+    }
 }
 
 fn valid_dest(d: &Dest) -> Option<u32> {
@@ -2698,7 +2794,7 @@ fn valid_dest(d: &Dest) -> Option<u32> {
 }
 
 /// A matrix row's loaded curve `flex[i]`: i = 0 the main source curve, 1 the aux curve (reference
-/// file-format doc: flex[0]'s points matched loaded .XferShape files exactly; flex[1] is inferred).
+/// file-format doc: flex[0]'s points matched loaded shape files exactly; flex[1] is inferred).
 fn flex_curve(row: &Map, i: usize) -> Option<Curve> {
     let Value::Arr(list) = row.get("flex")? else {
         return None;
@@ -2736,7 +2832,17 @@ fn map_matrix(ctx: &mut Mapped, data: &Map, placed: &[Placed]) {
             );
             continue;
         };
-        let dest = matrix_dest(row, placed);
+        let dest = match matrix_dest(row, placed) {
+            MatrixDest::Found(d) => Some(d),
+            MatrixDest::CopyTarget => {
+                ctx.unsupported(
+                    &format!("{}.dest", path),
+                    format!("destination {} (duplicate FX copy has no modulation target)", label),
+                );
+                continue;
+            }
+            MatrixDest::Missing => None,
+        };
         let Some(id) = dest.as_ref().and_then(valid_dest) else {
             ctx.unsupported(&format!("{}.dest", path), format!("destination {}", label));
             continue;

@@ -11,6 +11,7 @@ use crate::{BassSynthEngine, OSC_TELE_BASE, OSC_TELE_GRAINS, TELEMETRY_LEN};
 mod harm;
 mod wt;
 mod wte;
+pub mod wte_formula;
 #[cfg(test)]
 mod wte_tests;
 mod wte_view;
@@ -25,6 +26,7 @@ pub use wte::{
     doc_floats, doc_keys, doc_text, Brush as WteBrush, Mask as WteMask, Row as WteRow, WtEdit, WteOp, GRID_STEPS,
     WTE_BINS, WTE_CYCLE, WTE_FRAME_KINDS, WTE_GROUPS, WTE_MAX_FRAMES, WTE_OPS, WTE_TEXTS, ZOOM_DEFAULT,
 };
+pub use wte_formula::{CompiledFormula, FormulaPreset, FormulaVars, FORMULA_PRESETS};
 pub use wte_view::{level_at, level_pos, DB_RANGE, HOLD_MS};
 
 /// Floats per display item: shape, x0, y0, x1, y1, style, level.

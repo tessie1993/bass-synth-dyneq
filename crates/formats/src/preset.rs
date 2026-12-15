@@ -4,6 +4,7 @@
 extern crate std;
 
 pub mod batch;
+pub mod export;
 mod fxp;
 mod inflate;
 pub(crate) mod json;
@@ -14,7 +15,8 @@ pub mod survey;
 mod value;
 pub mod zip;
 
-pub use map::{Graph, Mapped, Point, Sample};
+pub use export::{export_ref_preset, export_ref_shape};
+pub use map::{FxCopy, Graph, Mapped, Point, Sample};
 pub use report::{group, Entry, Report};
 
 use alloc::format;
@@ -460,6 +462,10 @@ pub fn patch_text(m: &Mapped) -> String {
         e.set_lfo_graph_blob(*lfo, &blob);
     }
     let mut text = e.export_patch();
+    for line in m.fx_copy_lines() {
+        text.push_str(&line);
+        text.push('\n');
+    }
     for line in m.curve_lines() {
         text.push_str(&line);
         text.push('\n');

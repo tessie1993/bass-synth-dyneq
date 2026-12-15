@@ -100,6 +100,22 @@ pub struct Params {
     pub kb: keyboard::KbSettings,
     /// The selected clip slot's notes and macro lane points.
     pub clip_pattern: clip::ClipPattern,
+    /// Master soft clipper params (8000..=8003).
+    pub soft_clip: soft_clip::SoftClipParams,
+    /// Per-voice calibration grid (8010..=8034) and per-note randomizer (8035..=8038).
+    pub voice_control: voice_control::VoiceControlParams,
+    pub per_note_rand: voice_control::PerNoteRandParams,
+    /// Companion mono acid bass params (8050..=8058).
+    pub acid_bass: acid_bass::AcidBassParams,
+    /// 12-voice procedural drum machine params (8100..=8179).
+    pub drum_playing: bool,
+    pub drum_active_pattern: u8,
+    pub drum_chain_enabled: bool,
+    pub drum_chain_len: u8,
+    pub drum_level: f32,
+    pub drum_bus: u8,
+    pub drum_kit: u8,
+    pub drum_voices: [drum_machine::DrumVoiceParams; drum_machine::NUM_DRUM_VOICES],
 }
 
 impl Default for Params {
@@ -169,6 +185,22 @@ impl Params {
                 let mut c = clip::ClipPattern::default();
                 c.set_from_steps(&PATTERNS[0]);
                 c
+            },
+            soft_clip: soft_clip::SoftClipParams::default(),
+            voice_control: voice_control::VoiceControlParams::default(),
+            per_note_rand: voice_control::PerNoteRandParams::default(),
+            acid_bass: acid_bass::AcidBassParams::default(),
+            drum_playing: false,
+            drum_active_pattern: 0,
+            drum_chain_enabled: false,
+            drum_chain_len: 1,
+            drum_level: 0.8,
+            drum_bus: 0,
+            drum_kit: 0,
+            drum_voices: {
+                let mut dm = drum_machine::DrumMachine::new(48_000.0);
+                dm.load_kit(0);
+                dm.voices_params
             },
         }
     }
@@ -881,6 +913,73 @@ impl Params {
                     _ => 0.0,
                 }
             }
+            8000 => self.soft_clip.drive_db,
+            8001 => self.soft_clip.thresh_db,
+            8002 => self.soft_clip.post_db,
+            8003 => self.soft_clip.mix,
+            8010 => {
+                if self.voice_control.enabled {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            8011..=8018 => self.voice_control.detune_ct[(id - 8011) as usize],
+            8019..=8026 => self.voice_control.pan[(id - 8019) as usize],
+            8027..=8034 => self.voice_control.voice_mod[(id - 8027) as usize],
+            8035 => self.per_note_rand.rand_cut,
+            8036 => self.per_note_rand.rand_tun_ct,
+            8037 => self.per_note_rand.rand_pan,
+            8038 => self.per_note_rand.rand_vol_db,
+            8050 => self.acid_bass.wave as u8 as f32,
+            8051 => self.acid_bass.cutoff,
+            8052 => self.acid_bass.reso,
+            8053 => self.acid_bass.env_mod,
+            8054 => self.acid_bass.decay,
+            8055 => self.acid_bass.accent,
+            8056 => self.acid_bass.glide,
+            8057 => self.acid_bass.level,
+            8058 => self.acid_bass.bus as f32,
+            8100 => {
+                if self.drum_playing {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            8101 => self.drum_active_pattern as f32,
+            8102 => {
+                if self.drum_chain_enabled {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            8103 => self.drum_chain_len as f32,
+            8104 => self.drum_level,
+            8105 => self.drum_bus as f32,
+            8106 => self.drum_kit as f32,
+            8108..=8179 => {
+                let off = (id - 8108) as usize;
+                let v = off / 6;
+                let k = off % 6;
+                let vp = self.drum_voices[v];
+                match k {
+                    0 => vp.trans,
+                    1 => vp.pitch,
+                    2 => vp.bend,
+                    3 => vp.decay,
+                    4 => vp.level,
+                    5 => {
+                        if vp.mute {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => 0.0,
+                }
+            }
             _ => 0.0,
         }
     }
@@ -932,6 +1031,11 @@ impl InputQueue {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// Sample of the last queued input, 0 when empty: `push` moves earlier inputs up to it.
+    pub fn last_at(&self) -> u64 {
+        self.items.back().map_or(0, |&(at, _)| at)
     }
 
     /// Queues `input` for sample `at`.
@@ -1326,7 +1430,11 @@ impl BassSynthEngine {
             if h.next >= end {
                 return;
             }
-            self.hold_step(h.id, h.delta, h.next);
+            // A later input already in the queue would move this repeat up to its sample. If that is past
+            // the release, the repeat must not be left to apply after the button was let go.
+            if self.inputs.queue.last_at() < h.until {
+                self.hold_step(h.id, h.delta, h.next);
+            }
             let rate = self.hold_samples(HOLD_RATE_MS);
             if let Some(h) = &mut self.inputs.hold {
                 h.next += rate;
@@ -1679,6 +1787,22 @@ mod tests {
         e.param_hold_end(0.0);
         hold_run(&mut e, 2000.0);
         assert_eq!(e.get_param(1), 99.0, "a tap steps once");
+    }
+
+    #[test]
+    fn a_repeat_is_not_moved_past_the_release_by_a_later_input() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_param(1, 100.0);
+        e.param_hold(1, 0.5, 0.0);
+        e.queue_input(28_800, MidiAction::Param { id: 2, value: 0.0 });
+        e.inputs.clock = 24_000;
+        e.param_hold_end(0.0);
+        hold_run(&mut e, 700.0);
+        assert_eq!(
+            e.get_param(1),
+            100.5,
+            "a repeat must not apply after the release sample"
+        );
     }
 
     #[test]

@@ -59,17 +59,23 @@ pub enum Style {
 }
 
 /// Module displays, by the name the control table gives them.
-pub const DISPS: [&str; 6] = ["dist", "eq", "delay", "filter", "comp", "ott"];
+pub const DISPS: [&str; 8] = ["dist", "eq", "delay", "filter", "comp", "ott", "hyper", "reverb"];
 pub const DISP_DIST: u32 = 0;
 pub const DISP_EQ: u32 = 1;
 pub const DISP_DELAY: u32 = 2;
 pub const DISP_FILTER: u32 = 3;
 pub const DISP_COMP: u32 = 4;
 pub const DISP_OTT: u32 = 5;
+pub const DISP_HYPER: u32 = 6;
+pub const DISP_REVERB: u32 = 7;
 
 const DIST_FILTER_MODE: u32 = 2070;
 const COMP_THRESH: u32 = 1461;
 const MB_PARAMS: [u32; 5] = [2080, 2081, 2082, 2083, 2084];
+/// Hyper/Dimension display params: unison, rate, detune, dim_size, dim_mix, mix.
+const HYPER_PARAMS: [u32; 6] = [2077, 2076, 277, 278, 279, 276];
+/// Reverb display params: mode (room/plate/hall), size, predelay_ms, damp, low_cut, high_cut, mix, decay_s.
+const REVERB_PARAMS: [u32; 8] = [2113, 1456, 2112, 1457, 2110, 2111, 1459, 2114];
 const FX_FILTER_TYPE: u32 = 2126;
 const CURVE_MAX: usize = 1024;
 const COMP_METER_W: f32 = 12.0;
@@ -154,6 +160,8 @@ pub fn params(disp: u32) -> &'static [u32] {
         DISP_DIST => &[DIST_FILTER_MODE],
         DISP_COMP => &[COMP_THRESH],
         DISP_OTT => &MB_PARAMS,
+        DISP_HYPER => &HYPER_PARAMS,
+        DISP_REVERB => &REVERB_PARAMS,
         _ => &[],
     }
 }
@@ -337,6 +345,151 @@ pub fn draw(disp: u32, w: f32, h: f32, p: &[f32], meter: f32, c0: &[f32], c1: &[
             let ay = h / 2.0 - act / MB_RANGE_DB * (h / 2.0 - 2.0);
             let s = if act >= 0.0 { Style::ActUp } else { Style::ActDown };
             d.rect(s, w - 5.0, ay.min(h / 2.0), 4.0, bar(ay - h / 2.0));
+        }
+        DISP_HYPER => {
+            let unison = (pv(0).round() as usize).clamp(1, 7);
+            let rate = pv(1).clamp(0.0, 1.0);
+            let detune = pv(2).clamp(0.0, 1.0);
+            let dim_size = pv(3).clamp(0.0, 1.0);
+            let dim_mix = pv(4).clamp(0.0, 1.0);
+            let mix = pv(5).clamp(0.0, 1.0);
+            let phase_t = fin(meter);
+
+            // Grid: center axis + quarter verticals
+            d.begin();
+            d.move_to(0.0, h * 0.5);
+            d.line_to(w, h * 0.5);
+            for k in 1..4 {
+                let gx = w * (k as f32 / 4.0);
+                d.move_to(gx, 0.0);
+                d.line_to(gx, h);
+            }
+            d.stroke(Style::Grid);
+
+            let n = curve_points(w).max(24);
+            let amp = (0.2 + 0.75 * mix.max(dim_mix * 0.7)) * (h * 0.42);
+            let speed = 0.5 + rate * 3.5;
+
+            // Optional Dimension spatial echo halo
+            if dim_mix > 0.01 {
+                let dim_amp = dim_mix * (h * 0.36);
+                let dim_cycles = 1.0 + dim_size * 3.0;
+                d.begin();
+                d.poly((0..n).map(|i| {
+                    let u = spread(i, n, 1.0);
+                    let env = (core::f32::consts::PI * u).sin();
+                    let s = (core::f32::consts::TAU * (u * dim_cycles - phase_t * 0.35)).sin() * env;
+                    (u * w, h * 0.5 - s * dim_amp)
+                }));
+                d.stroke(Style::TraceAlt);
+            }
+
+            // Multi-voice detuned phase waves
+            for v in 0..unison {
+                let offset = if unison > 1 {
+                    v as f32 / (unison - 1) as f32 * 2.0 - 1.0
+                } else {
+                    0.0
+                };
+                let cycles = 1.5 + detune * (0.8 * offset.abs() + 0.4 * offset);
+                let v_phase = phase_t * speed * (1.0 + 0.45 * detune * offset) + v as f32 * 0.75;
+                let v_amp = amp * (1.0 - 0.12 * offset.abs());
+                d.begin();
+                d.poly((0..n).map(|i| {
+                    let u = spread(i, n, 1.0);
+                    let env = 0.25 + 0.75 * (core::f32::consts::PI * u).sin();
+                    let s = (core::f32::consts::TAU * u * cycles + v_phase).sin() * env;
+                    (u * w, h * 0.5 - s * v_amp)
+                }));
+                let style = if v == unison / 2 { Style::Trace } else { Style::TraceAlt };
+                d.stroke(style);
+            }
+        }
+        DISP_REVERB => {
+            let mode = pv(0).round().clamp(0.0, 2.0) as u32;
+            let size = pv(1).clamp(0.0, 1.0);
+            let predelay_ms = pv(2).clamp(0.0, 250.0);
+            let damp = pv(3).clamp(0.0, 1.0);
+            let low_cut = pv(4).clamp(0.0, 1.0);
+            let high_cut = pv(5).clamp(0.0, 1.0);
+            let mix = pv(6).clamp(0.0, 1.0);
+            let decay_s = if pv(7) > 0.05 {
+                pv(7).clamp(0.2, 20.0)
+            } else {
+                0.4 + size * 6.0
+            };
+
+            let base_y = (h - 4.0).max(2.0);
+            let top_y = 4.0_f32.min(base_y);
+            let span_y = (base_y - top_y).max(1.0);
+
+            // Time & amplitude reference grid
+            d.begin();
+            for row in 1..4 {
+                let gy = top_y + span_y * (row as f32 / 4.0);
+                d.move_to(0.0, gy);
+                d.line_to(w, gy);
+            }
+            for col in 1..4 {
+                let gx = w * (col as f32 / 4.0);
+                d.move_to(gx, 0.0);
+                d.line_to(gx, h);
+            }
+            d.stroke(Style::Grid);
+
+            let pre_u = (predelay_ms / 250.0) * 0.30;
+            let pre_x = pre_u * w;
+            if pre_x > 1.0 {
+                d.begin();
+                d.move_to(pre_x, top_y);
+                d.line_to(pre_x, base_y);
+                d.stroke(Style::Axis);
+            }
+
+            // Mode character: 0=Room (compact), 1=Plate (fast dense), 2=Hall (bloom + longer tail)
+            let (attack_u, tail_scale) = match mode {
+                1 => (0.015, 0.95),
+                2 => (0.08 + size * 0.06, 1.25),
+                _ => (0.03, 0.72),
+            };
+            let cut_scale = (1.0 - 0.18 * low_cut - 0.12 * high_cut).clamp(0.55, 1.0);
+            let peak_amp = (0.25 + 0.75 * mix) * cut_scale;
+            // Normalized decay constant across the canvas
+            let tau_main = ((0.12 + 0.45 * size + 0.035 * decay_s) * tail_scale).clamp(0.08, 1.2);
+            let tau_hf = (tau_main * (1.0 - 0.65 * damp) * (1.0 - 0.35 * high_cut)).clamp(0.03, tau_main);
+
+            let n = curve_points(w).max(24);
+            let eval_env = |u: f32, tau: f32| -> f32 {
+                if u < pre_u {
+                    return 0.0;
+                }
+                let t = u - pre_u;
+                let atk = (t / attack_u.max(1e-3)).min(1.0);
+                let dec = (-t / tau).exp();
+                (peak_amp * atk * dec).clamp(0.0, 1.0)
+            };
+
+            // Main reverb decay envelope
+            d.begin();
+            d.poly((0..n).map(|i| {
+                let u = spread(i, n, 1.0);
+                (u * w, base_y - eval_env(u, tau_main) * span_y)
+            }));
+            d.stroke(Style::Trace);
+            d.line_to(w, base_y);
+            d.line_to(0.0, base_y);
+            d.fill(Style::Fade, top_y, base_y);
+
+            // High-frequency damped decay envelope
+            d.begin();
+            d.poly((0..n).map(|i| {
+                let u = spread(i, n, 1.0);
+                (u * w, base_y - eval_env(u, tau_hf) * span_y)
+            }));
+            d.stroke(Style::TraceAlt);
+            d.line_to(w, base_y);
+            d.line_to(0.0, base_y);
+            d.fill(Style::FadeAlt, top_y, base_y);
         }
         _ => {}
     }
@@ -789,5 +942,45 @@ mod tests {
         assert_eq!(menu_place(1, 700.0, 780.0, 50.0, 800.0), 644.0);
         assert!(canvas_stale(400.0, 100.0, 2.0) && !canvas_stale(200.0, 100.0, 2.0));
         assert!(!canvas_stale(200.0, 100.0, 3.0));
+    }
+
+    #[test]
+    fn hyper_display_draws_multi_voice_animated_waves() {
+        assert_eq!(DISPS[DISP_HYPER as usize], "hyper");
+        assert_eq!(params(DISP_HYPER).len(), 6);
+        assert_eq!(curves(DISP_HYPER, 200.0, &[]), [(0, 0); 2]);
+
+        let p = [4.0, 0.6, 0.5, 0.4, 0.5, 0.8];
+        let d0 = draw(DISP_HYPER, 200.0, 80.0, &p, 0.0, &[], &[]);
+        let d1 = draw(DISP_HYPER, 200.0, 80.0, &p, 0.5, &[], &[]);
+        assert_eq!(d0.len() % RECORD, 0);
+        assert!(d0.iter().all(|v| v.is_finite()));
+        assert_eq!(with(&d0, STROKE, Style::Grid).len(), 1);
+        assert_eq!(with(&d0, STROKE, Style::Trace).len(), 1);
+        // 3 outer unison voices + 1 dimension halo = 4 TraceAlt strokes
+        assert_eq!(with(&d0, STROKE, Style::TraceAlt).len(), 4);
+        // Animation phase moves the wave coordinates
+        assert_ne!(d0, d1);
+    }
+
+    #[test]
+    fn reverb_display_draws_decay_envelope_and_responds_to_params() {
+        assert_eq!(DISPS[DISP_REVERB as usize], "reverb");
+        assert_eq!(params(DISP_REVERB).len(), 8);
+        assert_eq!(curves(DISP_REVERB, 200.0, &[]), [(0, 0); 2]);
+
+        let plate = [1.0, 0.6, 50.0, 0.5, 0.1, 0.2, 0.7, 2.5];
+        let hall = [2.0, 0.9, 120.0, 0.2, 0.0, 0.1, 0.9, 8.0];
+        let d_plate = draw(DISP_REVERB, 200.0, 80.0, &plate, f32::NAN, &[], &[]);
+        let d_hall = draw(DISP_REVERB, 200.0, 80.0, &hall, f32::NAN, &[], &[]);
+        assert_eq!(d_plate.len() % RECORD, 0);
+        assert!(d_plate.iter().all(|v| v.is_finite()));
+        assert_eq!(with(&d_plate, STROKE, Style::Grid).len(), 1);
+        assert_eq!(with(&d_plate, STROKE, Style::Axis).len(), 1);
+        assert_eq!(with(&d_plate, STROKE, Style::Trace).len(), 1);
+        assert_eq!(with(&d_plate, STROKE, Style::TraceAlt).len(), 1);
+        assert_eq!(with(&d_plate, FILL, Style::Fade).len(), 1);
+        assert_eq!(with(&d_plate, FILL, Style::FadeAlt).len(), 1);
+        assert_ne!(d_plate, d_hall);
     }
 }

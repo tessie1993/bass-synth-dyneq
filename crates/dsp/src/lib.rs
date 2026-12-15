@@ -3,11 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod acid_bass;
 pub mod arp;
 pub mod arp_graph;
 pub mod audition;
 pub mod clip;
 pub mod clip_rec;
+pub mod drum_machine;
 pub mod keyboard;
 pub mod miditools;
 #[rustfmt::skip]
@@ -72,6 +74,7 @@ pub mod seqbank;
 pub mod seqlog;
 pub mod sidechain;
 pub mod smooth;
+pub mod soft_clip;
 pub mod spectral;
 pub mod synth_view;
 pub mod telemetry;
@@ -79,6 +82,7 @@ pub mod tool_table;
 pub mod tuning;
 pub mod ui_law;
 pub mod view;
+pub mod voice_control;
 pub mod wavetable;
 pub mod wt_doc;
 #[rustfmt::skip]
@@ -158,7 +162,8 @@ pub const DEFAULT_POLY: usize = 8;
 /// Velocity sensitivity of the amp for presets and patches that do not set one.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
-pub const TELEMETRY_LEN: usize = sc_history::TELE_BASE + sc_history::TELE_LEN;
+pub const COMPANION_TELE_LEN: usize = 13;
+pub const TELEMETRY_LEN: usize = sc_history::TELE_BASE + sc_history::TELE_LEN + COMPANION_TELE_LEN;
 /// Oscillator playheads (3) then up to `OSC_TELE_GRAINS` grain positions per oscillator.
 pub const OSC_TELE_BASE: usize = 832;
 pub const OSC_TELE_GRAINS: usize = 8;
@@ -343,6 +348,15 @@ fn source_value(src: ModSource, c: &SourceCtx, key: u8) -> f32 {
         SourceKind::NoteExpr(i) => c.note_expr[i],
         SourceKind::VoiceIndex => c.voice_index,
         SourceKind::Follow(i) => c.follow[i],
+        SourceKind::VoiceMod => 0.5,
+    }
+}
+
+#[inline(always)]
+fn source_value_voice(src: ModSource, c: &SourceCtx, key: u8, voice_mod: f32) -> f32 {
+    match src.kind() {
+        SourceKind::VoiceMod => voice_mod,
+        _ => source_value(src, c, key),
     }
 }
 
@@ -354,6 +368,7 @@ fn resolve_macros(
     mac: &[u8],
     base: &[f32; NUM_MACROS],
     c: &SourceCtx,
+    voice_mod: f32,
     curves: &[SlotCurves; NUM_MOD_SLOTS],
     rts: &[RowRt; NUM_MOD_SLOTS],
     slew: &mut [[f32; 2]; NUM_MOD_SLOTS],
@@ -370,7 +385,7 @@ fn resolve_macros(
             let si = si as usize;
             let slot = &slots[si];
             st[k] = slew[si];
-            vals[k] = slot_value(slot, &rts[si], &pass, &curves[si], &mut st[k], dt);
+            vals[k] = slot_value(slot, &rts[si], &pass, voice_mod, &curves[si], &mut st[k], dt);
             next[(slot.dest - 10) as usize] += vals[k];
         }
         for m in &mut next {
@@ -486,16 +501,32 @@ fn db_gain(db: f32) -> f32 {
 }
 
 #[inline(always)]
-fn slot_value(slot: &ModSlot, rt: &RowRt, c: &SourceCtx, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
+fn slot_value(
+    slot: &ModSlot,
+    rt: &RowRt,
+    c: &SourceCtx,
+    voice_mod: f32,
+    curves: &SlotCurves,
+    slew: &mut [f32; 2],
+    dt: f32,
+) -> f32 {
     if c.since_on < curves[0].delay_secs(c.beat_s) {
         return 0.0;
     }
     let aux = if slot.aux != ModSource::None {
-        Some(source_value(slot.aux, c, rt.key))
+        Some(source_value_voice(slot.aux, c, rt.key, voice_mod))
     } else {
         None
     };
-    matrix::slot_output(slot, rt, source_value(slot.source, c, rt.key), aux, curves, slew, dt)
+    matrix::slot_output(
+        slot,
+        rt,
+        source_value_voice(slot.source, c, rt.key, voice_mod),
+        aux,
+        curves,
+        slew,
+        dt,
+    )
 }
 
 /// Glide progress 0..1 -> pitch progress; curve > 0 leaves fast and settles, < 0 the reverse.
@@ -753,6 +784,8 @@ struct Voice {
     follow: [f32; NUM_FOLLOW_SOURCES],
     /// Voice Index source, set at note-on.
     voice_index: f32,
+    /// Resolved per-voice calibration and per-note random offsets.
+    voice_offsets: voice_control::NoteVoiceOffsets,
     since_on: f32,
     /// Slew-limited source and aux values per matrix slot (NaN until the first sample of a note).
     mod_slew: [[f32; 2]; NUM_MOD_SLOTS],
@@ -802,6 +835,7 @@ impl Voice {
             note_expr: [0.5, 0.0],
             follow: [0.5; NUM_FOLLOW_SOURCES],
             voice_index: 0.0,
+            voice_offsets: voice_control::NoteVoiceOffsets::default(),
             since_on: 0.0,
             mod_slew: [[f32::NAN; 2]; NUM_MOD_SLOTS],
             amp_slew: 0.0,
@@ -1032,6 +1066,15 @@ pub struct BassSynthEngine {
     arp_bypass: [u64; 2],
     /// The CONVOLVE module's impulse: requests, preparation, the patch's reference to an import.
     pub conv: conv_host::ConvHost,
+    /// Master ADAA soft clipper (post-EQ, pre-DC servo).
+    pub soft_clip: soft_clip::MasterSoftClip,
+    /// Companion mono acid bass engine.
+    pub acid_bass: acid_bass::AcidBassVoice,
+    /// 12-voice procedural drum machine.
+    pub drum_machine: drum_machine::DrumMachine,
+    /// Live peak trackers for signal flow meters (synth, sub).
+    pub sig_flow_synth_peak: f32,
+    pub sig_flow_sub_peak: f32,
 }
 
 impl BassSynthEngine {
@@ -1151,6 +1194,11 @@ impl BassSynthEngine {
             seq_log: seqlog::SeqLog::default(),
             arp_bypass: [0; 2],
             conv: conv_host::ConvHost::new(),
+            soft_clip: soft_clip::MasterSoftClip::new(sr),
+            acid_bass: acid_bass::AcidBassVoice::new(sr),
+            drum_machine: drum_machine::DrumMachine::new(sr),
+            sig_flow_synth_peak: 0.0,
+            sig_flow_sub_peak: 0.0,
         };
         engine.eq_load();
         engine.init_sound();
@@ -1417,6 +1465,7 @@ impl BassSynthEngine {
         self.reset_reference2_additions();
         self.reset_audit_additions();
         self.reset_mixer_additions();
+        self.reset_companion();
         self.clear_instruments();
         self.params.velo_amp = 0.0;
         self.params.limit_same_note = false;
@@ -1764,6 +1813,14 @@ impl BassSynthEngine {
                 y_rest,
                 legato,
             );
+            if !legato || spilled {
+                v.voice_offsets = voice_control::sample_note_offsets(
+                    &self.params.voice_control,
+                    &self.params.per_note_rand,
+                    0,
+                    &mut self.rng,
+                );
+            }
             // LEGATO holds an envelope on overlapping notes, Legato Inverted flips that; a retrigger of a
             // sounding voice leaves from the current level unless Voice Steal Retrigger restarts it
             for ei in 0..NUM_ENVS {
@@ -1888,6 +1945,12 @@ impl BassSynthEngine {
             voice_index,
             y_rest,
             false,
+        );
+        v.voice_offsets = voice_control::sample_note_offsets(
+            &self.params.voice_control,
+            &self.params.per_note_rand,
+            slot,
+            &mut self.rng,
         );
         // Paraphonic LEGATO: the joining note takes over the donor's row DELAY clock and RISE/FALL state too
         if let (true, Some((since_on, slew))) = (legato_note, donor_rows) {
@@ -2377,6 +2440,15 @@ impl BassSynthEngine {
         let tail_adv: [f32; NUM_LFOS] =
             core::array::from_fn(|li| LfoState::effective_rate_hz(&self.params.lfo_params[li], self.params.bpm) * dt);
 
+        let mut bass_buf_l = [0.0_f32; 128];
+        let mut bass_buf_r = [0.0_f32; 128];
+        let mut drum_buf_l = [0.0_f32; 128];
+        let mut drum_buf_r = [0.0_f32; 128];
+        let mut bass_chunk_active = false;
+        let mut drum_chunk_active = false;
+        let mut blk_synth_peak = 0.0_f32;
+        let mut blk_sub_peak = 0.0_f32;
+
         for s in 0..frames {
             if !self.tail_render {
                 self.wt_lib.tick();
@@ -2846,6 +2918,7 @@ impl BassSynthEngine {
                     since_on: v.since_on,
                     beat_s: 60.0 / self.params.bpm.clamp(20.0, 999.0),
                 };
+                let voice_mod = (0.5 + v.voice_offsets.voice_mod * 0.5).clamp(0.0, 1.0);
                 let is_vis = vis_age == v.age;
                 // Macros can be destinations: resolve them first so slots reading a macro see the result
                 let macros;
@@ -2856,6 +2929,7 @@ impl BassSynthEngine {
                         &mac_slots[..n_mac],
                         &self.ctl_macros,
                         &ctx,
+                        voice_mod,
                         &self.mod_curves,
                         &self.mod_rt,
                         &mut v.mod_slew,
@@ -2887,6 +2961,7 @@ impl BassSynthEngine {
                                 slot,
                                 &self.mod_rt[si],
                                 &ctx,
+                                voice_mod,
                                 &self.mod_curves[si],
                                 &mut v.mod_slew[si],
                                 dt,
@@ -2900,6 +2975,7 @@ impl BassSynthEngine {
                         slot,
                         &self.mod_rt[si],
                         &ctx,
+                        voice_mod,
                         &self.mod_curves[si],
                         &mut v.mod_slew[si],
                         dt,
@@ -3157,6 +3233,7 @@ impl BassSynthEngine {
 
                 if vi == fx_voice && sc_mods != 0 {
                     sidechain::sc_mod_values(&mut self.fx.sc.mod_vals, sc_mods, &ctx);
+                    self.fx.sc.mod_vals[ModSource::VoiceMod as usize] = voice_mod;
                 }
                 for (k, o) in v.oscs.iter_mut().enumerate() {
                     o.key_tap = sc_taps & (1 << (sidechain::SRC_OSC_A as usize + k)) != 0;
@@ -3168,7 +3245,7 @@ impl BassSynthEngine {
                 v.noise.key_tap =
                     sc_taps & (1 << sidechain::SRC_NOISE) != 0 || x_taps & (1 << osc_opts::XSRC_NOISE) != 0;
 
-                let tuned = v.current_midi + self.tuning.offset(v.current_midi);
+                let tuned = v.current_midi + self.tuning.offset(v.current_midi) + v.voice_offsets.detune_ct * 0.01;
                 let base_freq = midi_to_hz(tuned + self.params.pitch_bend_st + mt.pitch_st);
                 let bases: [f32; 3] = core::array::from_fn(|k| {
                     osc_opts::base_freq(&osc_p[k], tuned, self.params.pitch_bend_st, mt.pitch_st)
@@ -3256,7 +3333,7 @@ impl BassSynthEngine {
                     f1_r,
                     f1_p,
                     &f_ex[0],
-                    mt.f1_cutoff_oct + wheel_oct,
+                    mt.f1_cutoff_oct + wheel_oct + v.voice_offsets.cut_oct,
                     mt.f1_res,
                     v.current_midi,
                     sr,
@@ -3274,7 +3351,7 @@ impl BassSynthEngine {
                     f2_in_r,
                     f2_p,
                     &f_ex[1],
-                    mt.f2_cutoff_oct,
+                    mt.f2_cutoff_oct + v.voice_offsets.cut_oct,
                     mt.f2_res,
                     v.current_midi,
                     sr,
@@ -3332,7 +3409,16 @@ impl BassSynthEngine {
                 } else {
                     1.0
                 };
-                let v_gain = v.amp_slew * fade * (1.0 - vk.velo_amp * (1.0 - v.velocity)) * 0.52;
+                let v_gain =
+                    v.amp_slew * fade * (1.0 - vk.velo_amp * (1.0 - v.velocity)) * 0.52 * v.voice_offsets.gain_lin;
+                let (pan_l, pan_r) = if v.voice_offsets.pan.abs() > 1e-5 {
+                    let p = v.voice_offsets.pan.clamp(-1.0, 1.0);
+                    let a = (p * 0.5 + 0.5) * core::f32::consts::FRAC_PI_2;
+                    (a.cos() * core::f32::consts::SQRT_2, a.sin() * core::f32::consts::SQRT_2)
+                } else {
+                    (1.0, 1.0)
+                };
+                blk_sub_peak = blk_sub_peak.max(sub_l.abs().max(sub_r.abs()) * v_gain);
                 if sc_taps & sidechain::VOICE_TAP_MASK != 0 {
                     let keys = [
                         v.oscs[0].key,
@@ -3349,14 +3435,14 @@ impl BassSynthEngine {
                         t[1] += kr * v_gain;
                     }
                 }
-                synth_l += main_l * v_gain;
-                synth_r += main_r * v_gain;
-                direct_l += dir_l * v_gain;
-                direct_r += dir_r * v_gain;
+                synth_l += main_l * v_gain * pan_l;
+                synth_r += main_r * v_gain * pan_r;
+                direct_l += dir_l * v_gain * pan_l;
+                direct_r += dir_r * v_gain * pan_r;
                 if mix_g.any_send {
                     for (acc, vb) in bus.iter_mut().zip(vbus.iter()) {
-                        acc[0] += vb[0] * v_gain;
-                        acc[1] += vb[1] * v_gain;
+                        acc[0] += vb[0] * v_gain * pan_l;
+                        acc[1] += vb[1] * v_gain * pan_r;
                     }
                 }
             }
@@ -3395,6 +3481,7 @@ impl BassSynthEngine {
                         &mac_slots[..n_mac],
                         &self.ctl_macros,
                         &ctx,
+                        0.5,
                         &self.mod_curves,
                         &self.mod_rt,
                         &mut self.glob_slew,
@@ -3415,6 +3502,7 @@ impl BassSynthEngine {
                                 slot,
                                 &self.mod_rt[si],
                                 &ctx,
+                                0.5,
                                 &self.mod_curves[si],
                                 &mut self.glob_slew[si],
                                 dt,
@@ -3426,6 +3514,7 @@ impl BassSynthEngine {
                                 slot,
                                 &self.mod_rt[si],
                                 &ctx,
+                                0.5,
                                 &self.mod_curves[si],
                                 &mut self.glob_slew[si],
                                 dt,
@@ -3437,6 +3526,7 @@ impl BassSynthEngine {
                                 slot,
                                 &self.mod_rt[si],
                                 &ctx,
+                                0.5,
                                 &self.mod_curves[si],
                                 &mut self.glob_slew[si],
                                 dt,
@@ -3477,8 +3567,81 @@ impl BassSynthEngine {
                 self.lfo_tails[li].record(tail_mode[li], self.lfo_vis_x[li], self.lfo_vis_y[li], tail_adv[li]);
             }
 
+            blk_synth_peak = blk_synth_peak
+                .max(synth_l.abs().max(synth_r.abs()))
+                .max(direct_l.abs().max(direct_r.abs()));
+
+            // Companion Acid Bass and 12-Voice Drum Machine (zero-alloc 128-sample chunks, silent sleep when idle)
+            let comp_off = s & 127;
+            if comp_off == 0 {
+                let chunk = (frames - s).min(128);
+                bass_chunk_active = self.acid_bass.is_active() && self.acid_bass.params.level > 1e-5;
+                if bass_chunk_active {
+                    bass_buf_l[..chunk].fill(0.0);
+                    bass_buf_r[..chunk].fill(0.0);
+                }
+                self.acid_bass
+                    .process_add(&mut bass_buf_l[..chunk], &mut bass_buf_r[..chunk]);
+
+                drum_chunk_active = self.drum_machine.any_active() && self.drum_machine.level > 1e-5;
+                if drum_chunk_active {
+                    drum_buf_l[..chunk].fill(0.0);
+                    drum_buf_r[..chunk].fill(0.0);
+                }
+                self.drum_machine
+                    .process_add(self.params.bpm, &mut drum_buf_l[..chunk], &mut drum_buf_r[..chunk]);
+                self.params.drum_active_pattern = self.drum_machine.active_pattern as u8;
+            }
+            if bass_chunk_active {
+                let (bl, br) = (bass_buf_l[comp_off], bass_buf_r[comp_off]);
+                match self.acid_bass.params.bus {
+                    1 => {
+                        bus[0][0] += bl;
+                        bus[0][1] += br;
+                    }
+                    2 => {
+                        bus[1][0] += bl;
+                        bus[1][1] += br;
+                    }
+                    3 => {
+                        direct_l += bl;
+                        direct_r += br;
+                    }
+                    _ => {
+                        synth_l += bl;
+                        synth_r += br;
+                    }
+                }
+            }
+            if drum_chunk_active {
+                let (dl, dr) = (drum_buf_l[comp_off], drum_buf_r[comp_off]);
+                match self.drum_machine.bus {
+                    1 => {
+                        bus[0][0] += dl;
+                        bus[0][1] += dr;
+                    }
+                    2 => {
+                        bus[1][0] += dl;
+                        bus[1][1] += dr;
+                    }
+                    3 => {
+                        direct_l += dl;
+                        direct_r += dr;
+                    }
+                    _ => {
+                        synth_l += dl;
+                        synth_r += dr;
+                    }
+                }
+            }
+
             let bus_feed = {
-                let live = |b: usize| td.sends || mix_g.send.iter().any(|s| s[b] > 0.0);
+                let live = |b: usize| {
+                    td.sends
+                        || mix_g.send.iter().any(|s| s[b] > 0.0)
+                        || (bass_chunk_active && self.acid_bass.params.bus == (b as u8 + 1))
+                        || (drum_chunk_active && self.drum_machine.bus == (b as u8 + 1))
+                };
                 fx::BusFeed {
                     input: bus,
                     gain: mix_g.bus,
@@ -3626,8 +3789,11 @@ impl BassSynthEngine {
             if let Some(p) = eq_saved {
                 self.eq.params = p;
             }
-            let mut fin_l = sanitize((eq_l * master_g - self.dc_c[0] as f32).tanh());
-            let mut fin_r = sanitize((eq_r * master_g - self.dc_c[1] as f32).tanh());
+            let mut sc_l = [eq_l];
+            let mut sc_r = [eq_r];
+            self.soft_clip.process_block(&mut sc_l, &mut sc_r);
+            let mut fin_l = sanitize((sc_l[0] * master_g - self.dc_c[0] as f32).tanh());
+            let mut fin_r = sanitize((sc_r[0] * master_g - self.dc_c[1] as f32).tanh());
             if self.dc_block {
                 dc_servo(&mut self.dc_lp[0], &mut self.dc_c[0], fin_l, dc_a, dc_k);
                 dc_servo(&mut self.dc_lp[1], &mut self.dc_c[1], fin_r, dc_a, dc_k);
@@ -3659,9 +3825,55 @@ impl BassSynthEngine {
         }
         if frames > 0 {
             self.out_quiet = blk_peak < 1e-6;
+            let meter_decay = math::ms_to_coeff(120.0, sr).powi(frames as i32);
+            self.sig_flow_synth_peak = blk_synth_peak.max(flush_denormal(self.sig_flow_synth_peak * meter_decay));
+            self.sig_flow_sub_peak = blk_sub_peak.max(flush_denormal(self.sig_flow_sub_peak * meter_decay));
         }
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
         self.eq.update_curve_telemetry();
+    }
+
+    /// Update sample rate for the engine and companion DSP modules.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        let sr = sample_rate.max(8000.0);
+        self.sample_rate = sr;
+        self.soft_clip.set_sample_rate(sr);
+        self.acid_bass.set_sample_rate(sr);
+        self.drum_machine.set_sample_rate(sr);
+    }
+
+    /// Reset companion DSP modules and their parameters to factory Init defaults.
+    pub fn reset_companion(&mut self) {
+        self.params.soft_clip = soft_clip::SoftClipParams::default();
+        self.soft_clip.params = self.params.soft_clip;
+        self.soft_clip.reset();
+
+        self.params.voice_control = voice_control::VoiceControlParams::default();
+        self.params.per_note_rand = voice_control::PerNoteRandParams::default();
+
+        self.params.acid_bass = acid_bass::AcidBassParams::default();
+        self.acid_bass.params = self.params.acid_bass;
+        self.acid_bass.reset();
+
+        self.drum_machine.reset();
+        self.drum_machine.active_pattern = 0;
+        self.drum_machine.chain_enabled = false;
+        self.drum_machine.chain_len = 1;
+        self.drum_machine.level = 0.8;
+        self.drum_machine.bus = 0;
+        self.drum_machine.load_kit(0);
+
+        self.params.drum_playing = false;
+        self.params.drum_active_pattern = 0;
+        self.params.drum_chain_enabled = false;
+        self.params.drum_chain_len = 1;
+        self.params.drum_level = 0.8;
+        self.params.drum_bus = 0;
+        self.params.drum_kit = 0;
+        self.params.drum_voices = self.drum_machine.voices_params;
+
+        self.sig_flow_synth_peak = 0.0;
+        self.sig_flow_sub_peak = 0.0;
     }
 
     /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the
@@ -4392,6 +4604,120 @@ impl BassSynthEngine {
                     }
                 }
             }
+            8000 => {
+                self.params.soft_clip.drive_db = v.clamp(soft_clip::DRIVE_MIN_DB, soft_clip::DRIVE_MAX_DB);
+                self.soft_clip.params.drive_db = self.params.soft_clip.drive_db;
+            }
+            8001 => {
+                self.params.soft_clip.thresh_db = v.clamp(soft_clip::THRESH_MIN_DB, soft_clip::THRESH_MAX_DB);
+                self.soft_clip.params.thresh_db = self.params.soft_clip.thresh_db;
+            }
+            8002 => {
+                self.params.soft_clip.post_db = v.clamp(soft_clip::POST_MIN_DB, soft_clip::POST_MAX_DB);
+                self.soft_clip.params.post_db = self.params.soft_clip.post_db;
+            }
+            8003 => {
+                self.params.soft_clip.mix = v.clamp(0.0, 1.0);
+                self.soft_clip.params.mix = self.params.soft_clip.mix;
+            }
+            8010 => self.params.voice_control.enabled = v >= 0.5,
+            8011..=8018 => self.params.voice_control.set_detune((id - 8011) as usize, v),
+            8019..=8026 => self.params.voice_control.set_pan((id - 8019) as usize, v),
+            8027..=8034 => self.params.voice_control.set_voice_mod((id - 8027) as usize, v),
+            8035 => self.params.per_note_rand.rand_cut = v.clamp(0.0, 1.0),
+            8036 => self.params.per_note_rand.rand_tun_ct = v.clamp(0.0, voice_control::RAND_TUNE_MAX_CT),
+            8037 => self.params.per_note_rand.rand_pan = v.clamp(0.0, 1.0),
+            8038 => self.params.per_note_rand.rand_vol_db = v.clamp(0.0, voice_control::RAND_VOL_MAX_DB),
+            8050 => {
+                self.params.acid_bass.wave = acid_bass::AcidWave::from_u8(v.round().clamp(0.0, 1.0) as u8);
+                self.acid_bass.params.wave = self.params.acid_bass.wave;
+            }
+            8051 => {
+                self.params.acid_bass.cutoff = v.clamp(0.0, 1.0);
+                self.acid_bass.params.cutoff = self.params.acid_bass.cutoff;
+            }
+            8052 => {
+                self.params.acid_bass.reso = v.clamp(0.0, 1.0);
+                self.acid_bass.params.reso = self.params.acid_bass.reso;
+            }
+            8053 => {
+                self.params.acid_bass.env_mod = v.clamp(0.0, 1.0);
+                self.acid_bass.params.env_mod = self.params.acid_bass.env_mod;
+            }
+            8054 => {
+                self.params.acid_bass.decay = v.clamp(0.0, 1.0);
+                self.acid_bass.params.decay = self.params.acid_bass.decay;
+            }
+            8055 => {
+                self.params.acid_bass.accent = v.clamp(0.0, 1.0);
+                self.acid_bass.params.accent = self.params.acid_bass.accent;
+            }
+            8056 => {
+                self.params.acid_bass.glide = v.clamp(0.0, 1.0);
+                self.acid_bass.params.glide = self.params.acid_bass.glide;
+            }
+            8057 => {
+                self.params.acid_bass.level = v.clamp(0.0, 1.0);
+                self.acid_bass.params.level = self.params.acid_bass.level;
+            }
+            8058 => {
+                self.params.acid_bass.bus = v.round().clamp(0.0, 3.0) as u8;
+                self.acid_bass.params.bus = self.params.acid_bass.bus;
+            }
+            8100 => {
+                let play = v >= 0.5;
+                self.params.drum_playing = play;
+                self.drum_machine.set_playing(play);
+            }
+            8101 => {
+                let pat = v.round().clamp(0.0, (drum_machine::NUM_DRUM_PATTERNS - 1) as f32) as u8;
+                self.params.drum_active_pattern = pat;
+                self.drum_machine.active_pattern = pat as usize;
+            }
+            8102 => {
+                let on = v >= 0.5;
+                self.params.drum_chain_enabled = on;
+                self.drum_machine.chain_enabled = on;
+            }
+            8103 => {
+                let len = v.round().clamp(1.0, drum_machine::NUM_DRUM_PATTERNS as f32) as u8;
+                self.params.drum_chain_len = len;
+                self.drum_machine.chain_len = len;
+            }
+            8104 => {
+                let lv = v.clamp(0.0, 1.0);
+                self.params.drum_level = lv;
+                self.drum_machine.level = lv;
+            }
+            8105 => {
+                let b = v.round().clamp(0.0, 3.0) as u8;
+                self.params.drum_bus = b;
+                self.drum_machine.bus = b;
+            }
+            8106 => {
+                let kit = v.round().clamp(0.0, 3.0) as u8;
+                self.params.drum_kit = kit;
+                self.drum_machine.load_kit(kit);
+                self.params.drum_voices = self.drum_machine.voices_params;
+            }
+            8108..=8179 => {
+                let off = (id - 8108) as usize;
+                let voice = off / 6;
+                let field = off % 6;
+                if voice < drum_machine::NUM_DRUM_VOICES {
+                    let vp = &mut self.params.drum_voices[voice];
+                    match field {
+                        0 => vp.trans = v.clamp(0.0, 1.0),
+                        1 => vp.pitch = v.clamp(0.0, 1.0),
+                        2 => vp.bend = v.clamp(0.0, 1.0),
+                        3 => vp.decay = v.clamp(0.0, 1.0),
+                        4 => vp.level = v.clamp(0.0, 1.0),
+                        5 => vp.mute = v >= 0.5,
+                        _ => {}
+                    }
+                    self.drum_machine.voices_params[voice] = *vp;
+                }
+            }
             _ => {}
         }
         if (400..800).contains(&id) {
@@ -4565,6 +4891,19 @@ impl BassSynthEngine {
             }
         }
         self.sc_write_telemetry(dst);
+        dst[t::SOFT_CLIP_IN_DB] = self.soft_clip.driven_in_db;
+        dst[t::SOFT_CLIP_OUT_DB] = self.soft_clip.driven_out_db;
+        dst[t::SOFT_CLIP_GR_DB] = self.soft_clip.clip_db;
+        dst[t::ACID_BASS_PEAK] = self.acid_bass.peak_level;
+        dst[t::DRUM_PEAK] = self.drum_machine.peak_level;
+        dst[t::DRUM_STEP] = self.drum_machine.current_step as f32;
+        dst[t::DRUM_PATTERN] = self.drum_machine.active_pattern as f32;
+        dst[t::SIGNAL_FLOW_METERS] = self.sig_flow_synth_peak;
+        dst[t::SIGNAL_FLOW_METERS + 1] = self.sig_flow_sub_peak;
+        dst[t::SIGNAL_FLOW_METERS + 2] = self.acid_bass.peak_level;
+        dst[t::SIGNAL_FLOW_METERS + 3] = self.drum_machine.peak_level;
+        dst[t::SONG_PART_IDX] = 0.0;
+        dst[t::SONG_BAR] = 0.0;
     }
 }
 

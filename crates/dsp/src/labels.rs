@@ -70,7 +70,7 @@ pub const DIST_TYPE: [&str; 12] = [
     "Tube", "SoftClip", "HardClip", "Diode", "Wavefold", "Bitcrush", "Lin Fold", "Zero-Square", "Downsample", "Asym",
     "Rectify", "Sine Shaper",
 ];
-pub const MOD_SOURCE: [&str; 72] = [
+pub const MOD_SOURCE: [&str; 73] = [
     "None", "ENV 1", "ENV 2", "ENV 3", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Macro 1", "Macro 2", "Macro 3",
     "Macro 4", "Velocity", "Note Pitch", "ENV 4", "LFO 5", "LFO 6", "LFO 7", "LFO 8", "LFO 9", "LFO 10", "Macro 5",
     "Macro 6", "Macro 7", "Macro 8", "Mod Wheel", "Aftertouch", "Pitch Bend", "Note-On Rand 1", "Note-On Rand 2",
@@ -79,7 +79,7 @@ pub const MOD_SOURCE: [&str; 72] = [
     "EQ Band 1 Level", "EQ Band 2 Level", "EQ Band 3 Level", "EQ Band 4 Level", "EQ Band 5 Level", "EQ Band 6 Level",
     "EQ Band 7 Level", "EQ Input", "Poly Aftertouch", "MPE X", "MPE Y", "Voice Index", "OSC A", "OSC B", "OSC C",
     "Sub", "Noise", "Filter 1", "Filter 2", "LFO 1 Y", "LFO 2 Y", "LFO 3 Y", "LFO 4 Y", "LFO 5 Y", "LFO 6 Y",
-    "LFO 7 Y", "LFO 8 Y", "LFO 9 Y", "LFO 10 Y",
+    "LFO 7 Y", "LFO 8 Y", "LFO 9 Y", "LFO 10 Y", "Voice Mod",
 ];
 pub const SC_MODE: [&str; 4] = [
     "Off", "Follow", "Loop", "Trigger",

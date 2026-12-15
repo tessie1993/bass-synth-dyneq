@@ -155,6 +155,412 @@ impl LfoEditOp {
     }
 }
 
+/// Built-in quick LFO shapes for the LFO edit screen dropdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LfoQuickShape {
+    InitTriangle = 0,
+    Sine = 1,
+    SawDown = 2,
+    SawUp = 3,
+    Square = 4,
+    ExpDown = 5,
+    RandomSH = 6,
+    RandomSmooth = 7,
+}
+
+pub const LFO_QUICK_SHAPE_NAMES: [&str; 8] = [
+    "Init Triangle",
+    "Sine",
+    "Saw Down",
+    "Saw Up",
+    "Square",
+    "Exp Down",
+    "Random S&H",
+    "Random Smooth",
+];
+
+impl LfoQuickShape {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        use LfoQuickShape::*;
+        const ALL: [LfoQuickShape; 8] = [
+            InitTriangle,
+            Sine,
+            SawDown,
+            SawUp,
+            Square,
+            ExpDown,
+            RandomSH,
+            RandomSmooth,
+        ];
+        ALL.get(v as usize).copied()
+    }
+}
+
+/// Rust-owned LFO shape clipboard for Copy Shape / Paste Shape.
+#[derive(Clone, Debug, Default)]
+pub struct LfoShapeClipboard {
+    graph: Option<LfoGraph>,
+}
+
+impl LfoShapeClipboard {
+    pub fn copy(&mut self, g: &LfoGraph) {
+        self.graph = Some(*g);
+    }
+
+    pub fn paste(&self) -> Option<LfoGraph> {
+        self.graph
+    }
+
+    pub fn has_shape(&self) -> bool {
+        self.graph.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.graph = None;
+    }
+}
+
+/// Generates a quick-shape `LfoGraph` preserving the grid of `grid`.
+pub fn quick_shape(shape: LfoQuickShape, grid: &LfoGraph, rng: &mut Rng) -> LfoGraph {
+    let mut buf = Pts::default();
+    let push = |buf: &mut Pts, x: f32, y: f32, c: f32| {
+        buf.push(Pt { x, y, c, b: 0 });
+    };
+    match shape {
+        LfoQuickShape::InitTriangle => {
+            push(&mut buf, 0.0, 0.0, 0.0);
+            push(&mut buf, 0.5, 1.0, 0.0);
+            push(&mut buf, 1.0, 0.0, 0.0);
+        }
+        LfoQuickShape::Sine => {
+            // 5-point curved sine approximation fitted at each quarter-cycle midpoint.
+            let c_up = fit_curve(0.5, 0.5 + 0.5 * (core::f32::consts::FRAC_PI_4).sin(), 1.0);
+            let c_dn = fit_curve(1.0, 0.5 + 0.5 * (core::f32::consts::FRAC_PI_4).sin(), 0.5);
+            let c_lo = fit_curve(0.5, 0.5 - 0.5 * (core::f32::consts::FRAC_PI_4).sin(), 0.0);
+            let c_re = fit_curve(0.0, 0.5 - 0.5 * (core::f32::consts::FRAC_PI_4).sin(), 0.5);
+            push(&mut buf, 0.0, 0.5, c_up);
+            push(&mut buf, 0.25, 1.0, c_dn);
+            push(&mut buf, 0.5, 0.5, c_lo);
+            push(&mut buf, 0.75, 0.0, c_re);
+            push(&mut buf, 1.0, 0.5, 0.0);
+        }
+        LfoQuickShape::SawDown => {
+            push(&mut buf, 0.0, 1.0, 0.0);
+            push(&mut buf, 1.0, 0.0, 0.0);
+        }
+        LfoQuickShape::SawUp => {
+            push(&mut buf, 0.0, 0.0, 0.0);
+            push(&mut buf, 1.0, 1.0, 0.0);
+        }
+        LfoQuickShape::Square => {
+            push(&mut buf, 0.0, 1.0, 0.0);
+            push(&mut buf, 0.5, 1.0, 0.0);
+            push(&mut buf, 0.5, 0.0, 0.0);
+            push(&mut buf, 1.0, 0.0, 0.0);
+        }
+        LfoQuickShape::ExpDown => {
+            push(&mut buf, 0.0, 1.0, -0.7);
+            push(&mut buf, 1.0, 0.0, 0.0);
+        }
+        LfoQuickShape::RandomSH => return random_shape(grid, rng, true),
+        LfoQuickShape::RandomSmooth => return random_shape(grid, rng, false),
+    }
+    to_graph(&normalize(buf.as_slice(), false), grid).unwrap_or(*grid)
+}
+
+/// Resolves new `(grid_x, grid_y)` respecting optional X/Y grid link.
+pub fn linked_grid(cur_x: u8, cur_y: u8, gx: f32, gy: f32, link: bool) -> (f32, f32) {
+    let has_x = gx.is_finite() && gx >= 1.0;
+    let has_y = gy.is_finite() && gy >= 1.0;
+    if !link {
+        return (
+            if has_x { gx } else { cur_x as f32 },
+            if has_y { gy } else { cur_y as f32 },
+        );
+    }
+    match (has_x, has_y) {
+        (true, false) => (gx, gx),
+        (false, true) => (gy, gy),
+        (true, true) => {
+            if (gx.round() as u8) != cur_x {
+                (gx, gx)
+            } else {
+                (gy, gy)
+            }
+        }
+        (false, false) => (cur_x as f32, cur_y as f32),
+    }
+}
+
+/// Serializes an `LfoGraph` to compact JSON (`{"version":1,"grid_x":...,"grid_y":...,"points":[[x,y,c],...]}`).
+pub fn shape_to_json(g: &LfoGraph) -> String {
+    let n = g.len();
+    let mut s = String::with_capacity(64 + n * 32);
+    s.push_str("{\"version\":1,\"grid_x\":");
+    s.push_str(&g.grid_x.to_string());
+    s.push_str(",\"grid_y\":");
+    s.push_str(&g.grid_y.to_string());
+    s.push_str(",\"points\":[");
+    for i in 0..n {
+        if i > 0 {
+            s.push(',');
+        }
+        let x = fin(g.x[i], 0.0, 1.0);
+        let y = fin(g.y[i], 0.0, 1.0);
+        let c = fin(g.curve[i], -1.0, 1.0);
+        s.push_str(&format!("[{x:.6},{y:.6},{c:.6}]"));
+    }
+    s.push_str("]}");
+    s
+}
+
+/// Parses an `LfoGraph` from JSON produced by `shape_to_json`.
+pub fn shape_from_json(json: &str, grid: &LfoGraph) -> Option<LfoGraph> {
+    let bytes = json.as_bytes();
+    let mut pos = 0usize;
+
+    fn skip_ws(b: &[u8], p: &mut usize) {
+        while *p < b.len() && b[*p].is_ascii_whitespace() {
+            *p += 1;
+        }
+    }
+    fn parse_str<'a>(b: &'a [u8], p: &mut usize) -> Option<&'a str> {
+        skip_ws(b, p);
+        if *p >= b.len() || b[*p] != b'"' {
+            return None;
+        }
+        *p += 1;
+        let start = *p;
+        while *p < b.len() && b[*p] != b'"' {
+            if b[*p] == b'\\' {
+                *p += 2;
+            } else {
+                *p += 1;
+            }
+        }
+        if *p >= b.len() {
+            return None;
+        }
+        let s = core::str::from_utf8(&b[start..*p]).ok()?;
+        *p += 1;
+        Some(s)
+    }
+    fn parse_f32(b: &[u8], p: &mut usize) -> Option<f32> {
+        skip_ws(b, p);
+        let start = *p;
+        if *p < b.len() && (b[*p] == b'-' || b[*p] == b'+') {
+            *p += 1;
+        }
+        let mut digits = false;
+        while *p < b.len() && b[*p].is_ascii_digit() {
+            digits = true;
+            *p += 1;
+        }
+        if *p < b.len() && b[*p] == b'.' {
+            *p += 1;
+            while *p < b.len() && b[*p].is_ascii_digit() {
+                digits = true;
+                *p += 1;
+            }
+        }
+        if !digits {
+            return None;
+        }
+        if *p < b.len() && (b[*p] == b'e' || b[*p] == b'E') {
+            *p += 1;
+            if *p < b.len() && (b[*p] == b'-' || b[*p] == b'+') {
+                *p += 1;
+            }
+            let es = *p;
+            while *p < b.len() && b[*p].is_ascii_digit() {
+                *p += 1;
+            }
+            if *p == es {
+                return None;
+            }
+        }
+        let s = core::str::from_utf8(&b[start..*p]).ok()?;
+        let v: f32 = s.parse().ok()?;
+        v.is_finite().then_some(v)
+    }
+    fn skip_value(b: &[u8], p: &mut usize, depth: usize) -> Option<()> {
+        if depth > 16 {
+            return None;
+        }
+        skip_ws(b, p);
+        if *p >= b.len() {
+            return None;
+        }
+        match b[*p] {
+            b'"' => {
+                parse_str(b, p)?;
+                Some(())
+            }
+            b'{' => {
+                *p += 1;
+                skip_ws(b, p);
+                if *p < b.len() && b[*p] == b'}' {
+                    *p += 1;
+                    return Some(());
+                }
+                loop {
+                    parse_str(b, p)?;
+                    skip_ws(b, p);
+                    if *p >= b.len() || b[*p] != b':' {
+                        return None;
+                    }
+                    *p += 1;
+                    skip_value(b, p, depth + 1)?;
+                    skip_ws(b, p);
+                    if *p < b.len() && b[*p] == b',' {
+                        *p += 1;
+                    } else if *p < b.len() && b[*p] == b'}' {
+                        *p += 1;
+                        return Some(());
+                    } else {
+                        return None;
+                    }
+                }
+            }
+            b'[' => {
+                *p += 1;
+                skip_ws(b, p);
+                if *p < b.len() && b[*p] == b']' {
+                    *p += 1;
+                    return Some(());
+                }
+                loop {
+                    skip_value(b, p, depth + 1)?;
+                    skip_ws(b, p);
+                    if *p < b.len() && b[*p] == b',' {
+                        *p += 1;
+                    } else if *p < b.len() && b[*p] == b']' {
+                        *p += 1;
+                        return Some(());
+                    } else {
+                        return None;
+                    }
+                }
+            }
+            b't' if b[*p..].starts_with(b"true") => {
+                *p += 4;
+                Some(())
+            }
+            b'f' if b[*p..].starts_with(b"false") => {
+                *p += 5;
+                Some(())
+            }
+            b'n' if b[*p..].starts_with(b"null") => {
+                *p += 4;
+                Some(())
+            }
+            _ => {
+                parse_f32(b, p)?;
+                Some(())
+            }
+        }
+    }
+
+    skip_ws(bytes, &mut pos);
+    if pos >= bytes.len() || bytes[pos] != b'{' {
+        return None;
+    }
+    pos += 1;
+    let mut gx = grid.grid_x as f32;
+    let mut gy = grid.grid_y as f32;
+    let mut pts_found = false;
+    let mut buf = Pts::default();
+
+    skip_ws(bytes, &mut pos);
+    if pos < bytes.len() && bytes[pos] == b'}' {
+        return None;
+    }
+    loop {
+        let key = parse_str(bytes, &mut pos)?;
+        skip_ws(bytes, &mut pos);
+        if pos >= bytes.len() || bytes[pos] != b':' {
+            return None;
+        }
+        pos += 1;
+        match key {
+            "grid_x" => gx = parse_f32(bytes, &mut pos)?,
+            "grid_y" => gy = parse_f32(bytes, &mut pos)?,
+            "points" => {
+                skip_ws(bytes, &mut pos);
+                if pos >= bytes.len() || bytes[pos] != b'[' {
+                    return None;
+                }
+                pos += 1;
+                pts_found = true;
+                skip_ws(bytes, &mut pos);
+                if pos < bytes.len() && bytes[pos] == b']' {
+                    pos += 1;
+                } else {
+                    loop {
+                        skip_ws(bytes, &mut pos);
+                        if pos >= bytes.len() || bytes[pos] != b'[' {
+                            return None;
+                        }
+                        pos += 1;
+                        let x = parse_f32(bytes, &mut pos)?;
+                        skip_ws(bytes, &mut pos);
+                        if pos >= bytes.len() || bytes[pos] != b',' {
+                            return None;
+                        }
+                        pos += 1;
+                        let y = parse_f32(bytes, &mut pos)?;
+                        skip_ws(bytes, &mut pos);
+                        let c = if pos < bytes.len() && bytes[pos] == b',' {
+                            pos += 1;
+                            parse_f32(bytes, &mut pos)?
+                        } else {
+                            0.0
+                        };
+                        skip_ws(bytes, &mut pos);
+                        if pos >= bytes.len() || bytes[pos] != b']' {
+                            return None;
+                        }
+                        pos += 1;
+                        buf.push(Pt { x, y, c, b: 0 });
+                        skip_ws(bytes, &mut pos);
+                        if pos < bytes.len() && bytes[pos] == b',' {
+                            pos += 1;
+                        } else if pos < bytes.len() && bytes[pos] == b']' {
+                            pos += 1;
+                            break;
+                        } else {
+                            return None;
+                        }
+                    }
+                }
+            }
+            _ => skip_value(bytes, &mut pos, 0)?,
+        }
+        skip_ws(bytes, &mut pos);
+        if pos < bytes.len() && bytes[pos] == b',' {
+            pos += 1;
+        } else if pos < bytes.len() && bytes[pos] == b'}' {
+            break;
+        } else {
+            return None;
+        }
+    }
+    if !pts_found || buf.len() < 2 {
+        return None;
+    }
+    let mut g_grid = *grid;
+    if gx >= 1.0 && gy >= 1.0 {
+        g_grid.set_grid(gx, gy);
+    }
+    let norm = normalize(buf.as_slice(), false);
+    let mut cut = Pts::default();
+    for q in &norm.as_slice()[..norm.len().min(LFO_MAX_POINTS)] {
+        cut.push(*q);
+    }
+    to_graph(&normalize(cut.as_slice(), false), &g_grid)
+}
+
 /// Result of an edit: rejected (too many points or not possible), nothing changed, or changed with a value.
 pub const EDIT_REJECTED: i32 = -1;
 pub const EDIT_UNCHANGED: i32 = 0;
@@ -999,9 +1405,15 @@ impl BassSynthEngine {
 
     /// New grid; a graph the LFO plays is stored again, otherwise only the grid is kept for later edits.
     fn lfo_set_grid(&mut self, lfo: usize, gx: f32, gy: f32) -> i32 {
-        let p = &mut self.params.lfo_params[lfo];
-        let keep = |v: f32, cur: u8| if v >= 1.0 { v } else { cur as f32 };
-        let (gx, gy) = (keep(gx, p.graph.grid_x), keep(gy, p.graph.grid_y));
+        self.lfo_set_grid_linked(lfo, gx, gy, false)
+    }
+
+    /// Sets the LFO grid, optionally linking X and Y when `link` is true.
+    pub fn lfo_set_grid_linked(&mut self, lfo: usize, gx: f32, gy: f32, link: bool) -> i32 {
+        let Some(p) = self.params.lfo_params.get_mut(lfo) else {
+            return EDIT_REJECTED;
+        };
+        let (gx, gy) = linked_grid(p.graph.grid_x, p.graph.grid_y, gx, gy, link);
         if p.graph_on || p.mode == LfoMode::Custom {
             let mut g = p.graph_view();
             g.set_grid(gx, gy);
@@ -1010,6 +1422,44 @@ impl BassSynthEngine {
         let before = (p.graph.grid_x, p.graph.grid_y);
         p.graph.set_grid(gx, gy);
         (before != (p.graph.grid_x, p.graph.grid_y)) as i32
+    }
+
+    /// Applies a built-in quick shape preset to LFO `lfo`.
+    pub fn lfo_apply_quick_shape(&mut self, lfo: usize, shape: LfoQuickShape) -> i32 {
+        let Some(g) = self.lfo_view_graph(lfo) else {
+            return EDIT_REJECTED;
+        };
+        let o = quick_shape(shape, &g, &mut self.rng);
+        self.lfo_store_opt(lfo, Some(o), true)
+    }
+
+    /// Snapshots LFO `lfo`'s current shape for copying.
+    pub fn lfo_copy_shape(&self, lfo: usize) -> Option<LfoGraph> {
+        self.lfo_view_graph(lfo)
+    }
+
+    /// Pastes a copied shape onto LFO `lfo`.
+    pub fn lfo_paste_shape(&mut self, lfo: usize, shape: &LfoGraph) -> i32 {
+        if lfo >= NUM_LFOS {
+            return EDIT_REJECTED;
+        }
+        self.lfo_store_opt(lfo, Some(*shape), true)
+    }
+
+    /// Exports LFO `lfo`'s current shape as JSON.
+    pub fn lfo_export_json(&self, lfo: usize) -> Option<String> {
+        self.lfo_view_graph(lfo).map(|g| shape_to_json(&g))
+    }
+
+    /// Imports an LFO shape from JSON into LFO `lfo`.
+    pub fn lfo_import_json(&mut self, lfo: usize, json: &str) -> i32 {
+        let Some(grid) = self.lfo_view_graph(lfo) else {
+            return EDIT_REJECTED;
+        };
+        let Some(g) = shape_from_json(json, &grid) else {
+            return EDIT_REJECTED;
+        };
+        self.lfo_store_opt(lfo, Some(g), true)
     }
 
     /// mode 0 selects only `i` (none when out of range), 1 toggles it, 2 adds it.
@@ -1682,5 +2132,86 @@ mod tests {
         assert!(e.lfo_load_points(0, &pts, 4.0, 2.0) > 0);
         assert_eq!(e.params.lfo_params[0].graph.len(), LFO_MAX_POINTS);
         assert_eq!(e.params.lfo_params[0].graph.grid_y, 2);
+    }
+
+    #[test]
+    fn quick_shapes_cover_all_eight_variants() {
+        let mut e = engine();
+        for idx in 0..8u32 {
+            let shape = LfoQuickShape::from_u32(idx).expect("valid quick shape");
+            let r = e.lfo_apply_quick_shape(0, shape);
+            assert!(r >= 0, "quick shape {idx} rejected");
+            let g = e.params.lfo_params[0].graph;
+            assert!(g.len() >= 2 && g.len() <= LFO_MAX_POINTS);
+            // Spot-check characteristic values
+            match shape {
+                LfoQuickShape::InitTriangle => {
+                    assert!((g.eval(0.0) - 0.0).abs() < 1e-4 && (g.eval(0.5) - 1.0).abs() < 1e-4);
+                }
+                LfoQuickShape::Sine => {
+                    assert!((g.eval(0.0) - 0.5).abs() < 1e-3);
+                    assert!((g.eval(0.25) - 1.0).abs() < 1e-3);
+                    assert!((g.eval(0.75) - 0.0).abs() < 1e-3);
+                }
+                LfoQuickShape::SawDown => {
+                    assert!((g.eval(0.0) - 1.0).abs() < 1e-4 && (g.eval(0.5) - 0.5).abs() < 1e-4);
+                }
+                LfoQuickShape::SawUp => {
+                    assert!((g.eval(0.0) - 0.0).abs() < 1e-4 && (g.eval(0.5) - 0.5).abs() < 1e-4);
+                }
+                LfoQuickShape::Square => {
+                    assert!((g.eval(0.25) - 1.0).abs() < 1e-4 && (g.eval(0.75) - 0.0).abs() < 1e-4);
+                }
+                LfoQuickShape::ExpDown => {
+                    assert!(g.eval(0.0) > 0.99 && g.eval(0.5) < 0.35);
+                }
+                LfoQuickShape::RandomSH | LfoQuickShape::RandomSmooth => {}
+            }
+        }
+        assert!(LfoQuickShape::from_u32(8).is_none());
+    }
+
+    #[test]
+    fn clipboard_grid_link_and_json_round_trip() {
+        let mut e = engine();
+        let mut clip = LfoShapeClipboard::default();
+        assert!(!clip.has_shape());
+
+        // Apply ExpDown to LFO 0, copy to clipboard, paste to LFO 1
+        e.lfo_apply_quick_shape(0, LfoQuickShape::ExpDown);
+        let copied = e.lfo_copy_shape(0).unwrap();
+        clip.copy(&copied);
+        assert!(clip.has_shape());
+        assert!(e.lfo_paste_shape(1, &clip.paste().unwrap()) > 0);
+        assert!(same_points(
+            &e.params.lfo_params[0].graph,
+            &e.params.lfo_params[1].graph
+        ));
+
+        // Grid X/Y link: changing X updates Y and changing Y updates X
+        assert!(e.lfo_set_grid_linked(0, 8.0, 0.0, true) > 0);
+        assert_eq!(e.params.lfo_params[0].graph.grid_x, 8);
+        assert_eq!(e.params.lfo_params[0].graph.grid_y, 8);
+        assert!(e.lfo_set_grid_linked(0, 0.0, 12.0, true) > 0);
+        assert_eq!(e.params.lfo_params[0].graph.grid_x, 12);
+        assert_eq!(e.params.lfo_params[0].graph.grid_y, 12);
+        // Unlinked changes only the specified axis
+        assert!(e.lfo_set_grid_linked(0, 4.0, 0.0, false) > 0);
+        assert_eq!(e.params.lfo_params[0].graph.grid_x, 4);
+        assert_eq!(e.params.lfo_params[0].graph.grid_y, 12);
+
+        // JSON export/import round-trip
+        let json = e.lfo_export_json(0).unwrap();
+        assert!(json.contains("\"grid_x\":4") && json.contains("\"grid_y\":12"));
+        assert!(e.lfo_import_json(2, &json) > 0);
+        assert!(same_points(
+            &e.params.lfo_params[0].graph,
+            &e.params.lfo_params[2].graph
+        ));
+        assert_eq!(e.params.lfo_params[2].graph.grid_x, 4);
+        assert_eq!(e.params.lfo_params[2].graph.grid_y, 12);
+        // Malformed JSON is rejected cleanly
+        assert_eq!(e.lfo_import_json(2, "not json"), EDIT_REJECTED);
+        assert_eq!(e.lfo_import_json(2, "{\"points\":[]}"), EDIT_REJECTED);
     }
 }

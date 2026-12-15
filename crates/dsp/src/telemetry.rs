@@ -47,10 +47,24 @@ pub const SIDECHAIN: usize = crate::sidechain::SC_TELE_BASE;
 pub const BAND_LIVE_GAIN: usize = 904;
 /// Per FX module: its sidechain gain over the last few seconds (`sc_history`), oldest first.
 pub const SC_HISTORY: usize = crate::sc_history::TELE_BASE;
+/// Master soft clipper live meters: driven input dBFS, clipped output dBFS, gain reduction dB.
+pub const SOFT_CLIP_IN_DB: usize = SC_HISTORY + crate::sc_history::TELE_LEN;
+pub const SOFT_CLIP_OUT_DB: usize = SOFT_CLIP_IN_DB + 1;
+pub const SOFT_CLIP_GR_DB: usize = SOFT_CLIP_IN_DB + 2;
+/// Companion acid bass and drum machine live telemetry.
+pub const ACID_BASS_PEAK: usize = SOFT_CLIP_IN_DB + 3;
+pub const DRUM_PEAK: usize = SOFT_CLIP_IN_DB + 4;
+pub const DRUM_STEP: usize = SOFT_CLIP_IN_DB + 5;
+pub const DRUM_PATTERN: usize = SOFT_CLIP_IN_DB + 6;
+/// Signal flow source peak meters: `[synth_peak, sub_peak, bass_peak, drums_peak]`.
+pub const SIGNAL_FLOW_METERS: usize = SOFT_CLIP_IN_DB + 7;
+/// Song arranger playback telemetry (populated once song arranger is wired).
+pub const SONG_PART_IDX: usize = SIGNAL_FLOW_METERS + 4;
+pub const SONG_BAR: usize = SONG_PART_IDX + 1;
 pub const LEN: usize = crate::TELEMETRY_LEN;
 
 /// Named offsets for the UI, in buffer order.
-pub const LAYOUT: [(&str, usize); 45] = [
+pub const LAYOUT: [(&str, usize); 55] = [
     ("spectrum", SPECTRUM),
     ("eqStatic", EQ_STATIC),
     ("eqDynamic", EQ_DYNAMIC),
@@ -95,6 +109,16 @@ pub const LAYOUT: [(&str, usize); 45] = [
     ("bandLiveGain", BAND_LIVE_GAIN),
     ("scHistory", SC_HISTORY),
     ("scHistoryLen", crate::sc_history::LEN),
+    ("softClipInDb", SOFT_CLIP_IN_DB),
+    ("softClipOutDb", SOFT_CLIP_OUT_DB),
+    ("softClipGrDb", SOFT_CLIP_GR_DB),
+    ("acidBassPeak", ACID_BASS_PEAK),
+    ("drumPeak", DRUM_PEAK),
+    ("drumStep", DRUM_STEP),
+    ("drumPattern", DRUM_PATTERN),
+    ("signalFlowMeters", SIGNAL_FLOW_METERS),
+    ("songPartIdx", SONG_PART_IDX),
+    ("songBar", SONG_BAR),
     ("len", LEN),
 ];
 
@@ -109,7 +133,8 @@ mod tests {
         assert!(SEPARATE_READY < CLIP_REC && CLIP_REC < SIDECHAIN);
         assert!(SIDECHAIN + 3 * crate::sidechain::SC_MODULES <= BAND_LIVE_GAIN);
         assert!(BAND_LIVE_GAIN + crate::dynamic_eq::NUM_EQ_BANDS <= SC_HISTORY);
-        assert_eq!(SC_HISTORY + crate::sc_history::TELE_LEN, LEN);
+        assert_eq!(SC_HISTORY + crate::sc_history::TELE_LEN, SOFT_CLIP_IN_DB);
+        assert_eq!(SONG_BAR + 1, LEN);
         assert!(CLIP_NOTE < OSC);
         let names: Vec<_> = LAYOUT.iter().map(|l| l.0).collect();
         let mut dedup = names.clone();
