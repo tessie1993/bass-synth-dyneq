@@ -1199,7 +1199,11 @@ mod tests {
                     wt: view,
                     ..OscDisplay::default()
                 };
-                assert_eq!(wt_items(&mut d, &e, W, H), wt_items(&mut fresh, &e, W, H), "{view:?} at {pos}");
+                assert_eq!(
+                    wt_items(&mut d, &e, W, H),
+                    wt_items(&mut fresh, &e, W, H),
+                    "{view:?} at {pos}"
+                );
             }
         }
         // Another table in the same bank: what is kept is read again
@@ -1208,7 +1212,10 @@ mod tests {
             .collect();
         let t = SizedTable::build(&pcm, 3, CYCLE, WT_MORPH_NONE).unwrap();
         assert_eq!(e.wt_lib.set_user_sized(1, &t), SIZED_OK);
-        let mut fresh = OscDisplay::for_osc(0);
+        let mut fresh = OscDisplay {
+            wt: d.wt,
+            ..OscDisplay::default()
+        };
         assert_eq!(wt_items(&mut d, &e, W, H), wt_items(&mut fresh, &e, W, H));
     }
 

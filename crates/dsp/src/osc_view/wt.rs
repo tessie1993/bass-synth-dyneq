@@ -300,7 +300,8 @@ pub(super) fn frames(
     if let Some((_, vals)) = kept.frames.get(cur).and_then(|f| f.as_ref()) {
         draw(o, vals, t, Style::WtCurrent, 1.0);
         if levels {
-            for (h, &v) in vals.iter().enumerate().filter(|(_, v)| **v > 0.0) {
+            // A stem per harmonic above the floor: what the levelled values keep
+            for (h, &v) in vals.iter().enumerate().filter(|(_, v)| level(**v) > 0.0) {
                 let (a, b) = (
                     st.at(t, spectrum_u(h + 1), -1.0),
                     st.at(t, spectrum_u(h + 1), 2.0 * level(v) - 1.0),
