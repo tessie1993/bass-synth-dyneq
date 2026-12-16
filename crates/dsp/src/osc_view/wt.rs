@@ -182,17 +182,58 @@ pub fn spectrum_u(h: usize) -> f32 {
     (h.max(1) as f32).ln() / (SPEC_HARMONICS as f32).ln()
 }
 
-/// What one frame of a waterfall draws.
-enum Trace {
-    /// Its waveform.
-    Wave,
-    /// Its harmonic levels (0..1).
-    Levels,
+/// What the 3D views read for a bank, kept between calls: every frame's cycle (or its harmonics) is read once and
+/// stays until what the bank holds changes, so a move of WT POS redraws from what is kept and reads only the frame
+/// it newly highlights.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Kept {
+    /// Bank, view, width, height, frames, own frames, the table's keys, the library's content revision.
+    key: (usize, u8, u32, u32, usize, usize, u64, u32),
+    /// By frame: (one of the table's own, its cycle or its `SPEC_HARMONICS` amplitudes), `None` until it is drawn.
+    frames: Vec<Option<(bool, Vec<f32>)>>,
+}
+
+impl Kept {
+    /// The kept frames of `bank` at `size` in `view`; all of them are read again when the key moved on.
+    fn of(&mut self, e: &BassSynthEngine, bank: usize, size: (f32, f32), view: WtView) {
+        let count = e.wavetable_frames(bank).max(1);
+        let keys = e.wt_doc_keys();
+        let mut kh = 0xcbf2_9ce4_8422_2325_u64;
+        for &k in keys.iter() {
+            kh = (kh ^ k as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        let key = (
+            bank,
+            view as u8,
+            size.0.to_bits(),
+            size.1.to_bits(),
+            count,
+            e.wt_lib.real_frames(bank),
+            kh ^ keys.len() as u64,
+            e.wt_lib.content_rev(),
+        );
+        if key != self.key {
+            self.key = key;
+            self.frames.clear();
+            self.frames.resize_with(count, || None);
+        }
+    }
 }
 
 /// The 3D views of bank `bank` at WT POS `pos`: the floor, the frames back to front, the current frame last
-/// (its harmonics as stems in the spectrum view) and its mark on the frame axis.
-pub(super) fn frames(e: &BassSynthEngine, bank: usize, pos: f32, size: (f32, f32), view: WtView, o: &mut Out) {
+/// (its harmonics as stems in the spectrum view) and its mark on the frame axis. What each frame draws is read
+/// from `kept`, which reads a frame the first time it is drawn.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn frames(
+    e: &BassSynthEngine,
+    bank: usize,
+    pos: f32,
+    size: (f32, f32),
+    view: WtView,
+    o: &mut Out,
+    kept: &mut Kept,
+) {
+    kept.of(e, bank, size, view);
     let count = e.wavetable_frames(bank).max(1);
     let keys = e.wt_doc_keys();
     let (cur, list) = if bank == crate::wavetable::NUM_WT_BANKS && keys.len() == count {
@@ -206,66 +247,63 @@ pub(super) fn frames(e: &BassSynthEngine, bank: usize, pos: f32, size: (f32, f32
         let (a, b) = (st.at(0.0, u, -1.0), st.at(1.0, u, -1.0));
         o.put(Shape::Line, [a.0, a.1, b.0, b.1], Style::WtGrid, 1.0);
     }
-    let trace = if view == WtView::Spectrum {
-        Trace::Levels
+    let levels = view == WtView::Spectrum;
+    let n = points(st.ww, PX_PER_POINT_3D, POINTS_3D);
+    for &(f, own) in &list {
+        if kept.frames[f].is_none() {
+            let vals = if levels {
+                let mut a = vec![0.0; SPEC_HARMONICS];
+                frame_spectrum(e, bank, f, &mut a);
+                a
+            } else {
+                let mut cyc = vec![0.0; n];
+                e.get_wavetable_preview(bank, f, &mut cyc);
+                cyc
+            };
+            kept.frames[f] = Some((own, vals));
+        }
+    }
+    // The spectrum's floor stands for the dB below the loudest harmonic of the frames drawn.
+    let peak = if levels {
+        list.iter()
+            .filter_map(|&(f, _)| kept.frames[f].as_ref())
+            .flat_map(|t| t.1.iter())
+            .fold(1e-9_f32, |m, &v| m.max(v))
     } else {
-        Trace::Wave
+        1.0
     };
-    let traces: Vec<(usize, bool, Vec<f32>)> = match trace {
-        Trace::Wave => {
-            let n = points(st.ww, PX_PER_POINT_3D, POINTS_3D);
-            list.iter()
-                .map(|&(f, own)| {
-                    let mut cyc = vec![0.0; n];
-                    e.get_wavetable_preview(bank, f, &mut cyc);
-                    (f, own, cyc)
-                })
-                .collect()
-        }
-        Trace::Levels => {
-            let amps: Vec<(usize, bool, Vec<f32>)> = list
-                .iter()
-                .map(|&(f, own)| {
-                    let mut a = vec![0.0; SPEC_HARMONICS];
-                    frame_spectrum(e, bank, f, &mut a);
-                    (f, own, a)
-                })
-                .collect();
-            let peak = amps.iter().flat_map(|t| t.2.iter()).fold(1e-9_f32, |m, &v| m.max(v));
-            let level = |a: f32| (1.0 + 20.0 * (a / peak).max(1e-9).log10() / SPEC_DB).clamp(0.0, 1.0);
-            amps.into_iter()
-                .map(|(f, own, a)| (f, own, a.into_iter().map(level).collect()))
-                .collect()
-        }
-    };
-    let draw = |o: &mut Out, vals: &[f32], t: f32, style: Style, level: f32| match trace {
-        Trace::Wave => st.cycle(o, vals, t, style, level),
-        Trace::Levels => {
+    let level = |a: f32| (1.0 + 20.0 * (a / peak).max(1e-9).log10() / SPEC_DB).clamp(0.0, 1.0);
+    let draw = |o: &mut Out, vals: &[f32], t: f32, style: Style, lvl: f32| {
+        if levels {
             let pts: Vec<(f32, f32)> = vals
                 .iter()
                 .enumerate()
-                .map(|(h, &v)| st.at(t, spectrum_u(h + 1), 2.0 * v - 1.0))
+                .map(|(h, &v)| st.at(t, spectrum_u(h + 1), 2.0 * level(v) - 1.0))
                 .collect();
-            poly(o, &pts, style, level);
+            poly(o, &pts, style, lvl);
+        } else {
+            st.cycle(o, vals, t, style, lvl);
         }
     };
-    for (f, own, vals) in traces.iter().rev().filter(|tr| tr.0 != cur) {
-        let t = depth(*f);
-        let (style, level) = if *own {
+    for &(f, own) in list.iter().rev().filter(|tr| tr.0 != cur) {
+        let t = depth(f);
+        let (style, lvl) = if own {
             (Style::WtFrame, OWN_FRONT + (OWN_BACK - OWN_FRONT) * t)
         } else {
             (Style::WtMorph, MORPH_LEVEL)
         };
-        draw(o, vals, t, style, level);
+        if let Some((_, vals)) = kept.frames[f].as_ref() {
+            draw(o, vals, t, style, lvl);
+        }
     }
     let t = depth(cur);
-    if let Some((_, _, vals)) = traces.iter().find(|tr| tr.0 == cur) {
+    if let Some((_, vals)) = kept.frames.get(cur).and_then(|f| f.as_ref()) {
         draw(o, vals, t, Style::WtCurrent, 1.0);
-        if let Trace::Levels = trace {
+        if levels {
             for (h, &v) in vals.iter().enumerate().filter(|(_, v)| **v > 0.0) {
                 let (a, b) = (
                     st.at(t, spectrum_u(h + 1), -1.0),
-                    st.at(t, spectrum_u(h + 1), 2.0 * v - 1.0),
+                    st.at(t, spectrum_u(h + 1), 2.0 * level(v) - 1.0),
                 );
                 o.put(Shape::Line, [a.0, a.1, b.0, b.1], Style::WtCurrent, 1.0);
             }

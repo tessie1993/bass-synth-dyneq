@@ -132,7 +132,9 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (msg.seq) this.ack = msg.seq;
     if (msg.tick) this._tick(true);
     if (msg.id) this.port.postMessage({ id: msg.id, results, error });
-    if (this.ptr) this._view();
+    // Only a message that changed something can move a control: a knob or key input applies in the block that
+    // renders it, where it is projected, and a read shows nothing new.
+    if (this.ptr && (msg.seq || msg.flush)) this._view();
   }
 
   _view() {

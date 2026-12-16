@@ -1679,9 +1679,25 @@ export function mountSynthUi(container, host) {
 
     // Display gestures: the Rust engine decides what a press, drag, double click or wheel does (WT POS scrub,
     // marker drags, zoom and pan)
+    // One ask at a time: the audio thread draws the display, so a change that comes while an ask is out waits for
+    // its answer and then draws once more, however many came in between.
+    let oscAskOut = false;
+    let oscAskAgain = false;
     const refreshOscView = () => {
       if (!card.isConnected || document.hidden || isMs()) return;
+      if (oscAskOut) {
+        oscAskAgain = true;
+        return;
+      }
       const { w, h } = cssSize;
+      const done = () => {
+        oscAskOut = false;
+        if (oscAskAgain) {
+          oscAskAgain = false;
+          refreshOscView();
+        }
+      };
+      oscAskOut = true;
       if ((host.getParam(pMode) | 0) === 0) {
         oscItems = { items: noItems, w, h };
         host.oscWtView(o, w, h).then(
@@ -1689,8 +1705,9 @@ export function mountSynthUi(container, host) {
             wtItems = { items: v.items, w, h };
             uiText(viewToggle, WT_VIEW_NAMES[v.view] || '');
             drawOscDisplay();
+            done();
           },
-          () => {},
+          done,
         );
         return;
       }
@@ -1698,8 +1715,9 @@ export function mountSynthUi(container, host) {
         (items) => {
           oscItems = { items, w, h };
           drawOscDisplay();
+          done();
         },
-        () => {},
+        done,
       );
     };
     const refreshOscSoon = pgOncePerFrame(refreshOscView);
