@@ -970,3 +970,10 @@
   .sq-root[data-mode="clip"]:not(.is-collapsed):has(.sq-roll-box[data-sized]) { height: auto; }
   .sq-roll-box[data-sized] { flex: 0 0 auto; }
 }
+
+/* == CLIP-TOOLBAR-PHONE begin == */
+/* the record row holds six buttons: their longest labels stay on one line */
+@media (max-width: 759.98px) and (orientation: portrait), (max-width: 759.98px) and (min-height: 520.02px) {
+  .sq-toolbar .sq-tb-rec .s2-toggle { font-size: 11px !important; letter-spacing: 0; white-space: nowrap; }
+}
+/* == CLIP-TOOLBAR-PHONE end == */
