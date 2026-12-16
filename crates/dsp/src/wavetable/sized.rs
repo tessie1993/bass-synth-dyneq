@@ -367,6 +367,7 @@ impl WavetableLibrary {
     /// `WT_MAX_FRAMES`, or a morph and frame counts `SizedTable::build` does not make.
     pub fn sized_begin(&mut self, slot: usize, frames: usize, harm: usize, morph: u32, real: usize) -> u32 {
         self.epoch = self.epoch.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
         self.arriving = None;
         if frames == 0 || frames > WT_MAX_FRAMES {
             return SIZED_INVALID;
@@ -399,6 +400,7 @@ impl WavetableLibrary {
     /// Samples `at..at + n` of the arriving pyramid, to be written; `None` past its end.
     pub fn sized_data(&mut self, at: usize, n: usize) -> Option<&mut [i16]> {
         self.epoch = self.epoch.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
         let a = self.arriving.as_deref_mut()?;
         let d = Arc::get_mut(&mut a.bank.data)?;
         d.get_mut(at..at.checked_add(n)?)
@@ -413,6 +415,7 @@ impl WavetableLibrary {
     /// or a value is not finite.
     pub fn sized_scales(&mut self, v: &[f32]) -> bool {
         self.epoch = self.epoch.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
         let Some(a) = self.arriving.as_deref_mut() else {
             return false;
         };
@@ -427,6 +430,7 @@ impl WavetableLibrary {
     /// Makes the arriving table its slot's content. Not for the audio callback.
     pub fn sized_commit(&mut self) -> bool {
         self.epoch = self.epoch.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
         let Some(a) = self.arriving.take() else {
             return false;
         };
@@ -446,6 +450,7 @@ impl WavetableLibrary {
     /// `sized_begin`, the whole pyramid and `sized_commit` at once.
     pub fn set_user_sized(&mut self, slot: usize, t: &SizedTable) -> u32 {
         self.epoch = self.epoch.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
         let r = self.sized_begin(slot, t.frames, t.harm, t.morph, t.real);
         if r != SIZED_OK {
             return r;

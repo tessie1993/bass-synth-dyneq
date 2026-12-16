@@ -184,15 +184,34 @@ impl ViewProjector {
         push_json_str(&mut self.out, key);
     }
 
+    /// Starts a signals-only list: `finish` then holds just the signals sent since, for a caller that keeps
+    /// the control projection elsewhere.
+    pub fn begin(&mut self) {
+        self.out.clear();
+        self.count = 0;
+    }
+
     /// Starts a projection: the param controls of `e` and the watched telemetry.
     pub fn project(&mut self, e: &BassSynthEngine, telemetry: &[f32]) {
+        let n = e.mod_view(&mut self.mods);
+        let params: Vec<f32> = param_ids().iter().map(|&id| e.get_param(id)).collect();
+        // The mod view is also this projector's scratch space: take it out while projecting from it
+        let mods = core::mem::take(&mut self.mods);
+        self.project_from(&params, &mods[..n], telemetry);
+        self.mods = mods;
+    }
+
+    /// Starts a projection from plain values: `params` is one value per row of `param_ids`, `mods` the
+    /// `mod_view` floats, `telemetry` the engine's telemetry. The page runs this from its own wasm instance,
+    /// off the audio thread.
+    pub fn project_from(&mut self, params: &[f32], mods: &[f32], telemetry: &[f32]) {
         self.out.clear();
         self.count = 0;
         self.values_moved = false;
-        self.project_rings(e);
+        self.project_rings(mods);
         let ids = param_ids();
         for (row, &id) in ids.iter().enumerate() {
-            let v = e.get_param(id);
+            let v = params.get(row).copied().unwrap_or(0.0);
             let bits = v.to_bits();
             let ring = self.ring[row];
             let moved = bits != self.raw[row];
@@ -219,24 +238,25 @@ impl ViewProjector {
         self.project_telemetry(telemetry);
     }
 
-    fn project_rings(&mut self, e: &BassSynthEngine) {
+    /// The mod rings of `mods` (the `mod_view` floats): row count first, then MOD_VIEW_STRIDE floats per row.
+    fn project_rings(&mut self, mods: &[f32]) {
         self.ring.fill(NO_RING);
-        if e.mod_view(&mut self.mods) == 0 {
-            return;
-        }
+        let Some(&rows) = mods.first() else { return };
         let ids = param_ids();
-        let n = self.mods[0] as usize;
-        for k in 0..n {
+        for k in 0..rows.max(0.0) as usize {
             let o = 1 + k * MOD_VIEW_STRIDE;
-            let Ok(row) = ids.binary_search(&(self.mods[o] as u32)) else {
+            let Some(row) = mods.get(o..o + MOD_VIEW_STRIDE) else {
+                break;
+            };
+            let Ok(idx) = ids.binary_search(&(row[0] as u32)) else {
                 continue;
             };
-            let cur = self.mods[o + 3];
-            self.ring[row] = [
-                fine(self.mods[o + 1]),
-                fine(self.mods[o + 2]),
+            let cur = row[3];
+            self.ring[idx] = [
+                fine(row[1]),
+                fine(row[2]),
                 if cur.is_nan() { NO_CUR } else { fine(cur) },
-                (self.mods[o + 5] != 0.0) as i16,
+                (row[5] != 0.0) as i16,
             ];
         }
     }
@@ -567,6 +587,39 @@ mod tests {
             .find(|m| m.kind == Kind::Float && m.step < 1.0)
             .unwrap();
         assert_eq!(pick_of(fine, 2.4), i32::MIN);
+    }
+
+    #[test]
+    fn projecting_from_values_sends_what_projecting_from_the_engine_sends() {
+        let mut e = eng();
+        let mut a = ViewProjector::new();
+        let mut b = ViewProjector::new();
+        for i in 0..4 {
+            if i == 2 {
+                e.set_param(3, 200.0);
+            }
+            block(&mut e);
+            let t = tele(&e);
+            let params: Vec<f32> = param_ids().iter().map(|&id| e.get_param(id)).collect();
+            let mut mods = vec![0.0; MOD_VIEW_LEN];
+            let n = e.mod_view(&mut mods);
+            a.project(&e, &t);
+            b.project_from(&params, &mods[..n], &t);
+            assert_eq!(a.finish(), b.finish(), "pass {i}");
+        }
+    }
+
+    #[test]
+    fn begin_starts_a_signals_only_list() {
+        let mut e = eng();
+        let mut p = ViewProjector::new();
+        step(&mut p, &mut e);
+        p.begin();
+        p.signal_rev("ms0", 3);
+        assert_eq!(p.finish(), "[{\"id\":\"ms0\",\"rev\":3}]");
+        p.begin();
+        p.signal_rev("ms0", 3);
+        assert_eq!(p.finish(), "", "an unchanged signal is not sent twice");
     }
 
     #[test]

@@ -1007,6 +1007,44 @@ impl Pool {
         self.slots.iter().position(|s| s.holds == id)
     }
 
+    /// What the pool's banks hold and what it is doing to them: equal tokens read the same frames.
+    fn content_token(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+        match self.job {
+            Job::Idle => mix(0),
+            Job::Analyze { user, step } => {
+                mix(1);
+                mix(user as u64);
+                mix(step as u64);
+            }
+            Job::Build { slot, bank, gen, step } => {
+                mix(2);
+                mix(slot as u64);
+                mix(bank as u64);
+                mix(gen as u64);
+                mix(step as u64);
+            }
+        }
+        for s in &self.slots {
+            match s.holds {
+                Some((bank, gen)) => {
+                    mix(3);
+                    mix(bank as u64);
+                    mix(gen as u64);
+                }
+                None => mix(4),
+            }
+        }
+        for &p in &self.pending {
+            mix(p as u64);
+        }
+        for &g in &self.gen {
+            mix(g as u64);
+        }
+        h
+    }
+
     /// A slot no lane plays or waits for: an empty one, else the one played longest ago.
     fn free_slot(&self) -> Option<usize> {
         let mut best: Option<usize> = None;
@@ -1218,6 +1256,8 @@ pub struct WavetableLibrary {
     msg: Vec<u8>,
     /// Moves on every change to what a view can read: a cursor taken under one epoch is stale under the next.
     epoch: u32,
+    /// Moves on every change to what a bank's frames hold: what a display read under one revision is stale under the next.
+    rev: u32,
 }
 
 impl WavetableLibrary {
@@ -1237,6 +1277,7 @@ impl WavetableLibrary {
             rx: None,
             msg: Vec::new(),
             epoch: 0,
+            rev: 0,
         }
     }
 
@@ -1253,7 +1294,14 @@ impl WavetableLibrary {
             rx: None,
             msg: Vec::new(),
             epoch: 0,
+            rev: 0,
         }
+    }
+
+    /// What the frames of the banks hold now: a display that read a bank's frames under one revision
+    /// reads the same frames under the next.
+    pub fn content_rev(&self) -> u32 {
+        self.rev
     }
 
     /// Replace the user bank from `WT_FRAMES * WT_SIZE` raw samples.
@@ -1270,6 +1318,7 @@ impl WavetableLibrary {
             return;
         }
         self.epoch = self.epoch.wrapping_add(1);
+        self.rev = self.rev.wrapping_add(1);
         let slot = slot.min(NUM_WT_USER_SLOTS - 1);
         let data = &data[..WT_FRAMES * WT_SIZE];
         if let Some(pool) = self.pool.as_deref_mut() {
@@ -1320,9 +1369,13 @@ impl WavetableLibrary {
     /// when it plays no wavetable), `idle` that nothing sounds. Advances the builds by the block's
     /// grant and starts a crossfade on each lane whose bank became ready.
     pub fn begin_block(&mut self, want: [Option<usize>; NUM_WT_LANES], frames: usize, sample_rate: f32, idle: bool) {
+        let before = self.pool.as_deref().map(Pool::content_token);
         self.epoch = self.epoch.wrapping_add(1);
         if let Some(p) = self.pool.as_deref_mut() {
             p.begin_block(want, frames, sample_rate, idle, &mut self.scratch);
+        }
+        if before != self.pool.as_deref().map(Pool::content_token) {
+            self.rev = self.rev.wrapping_add(1);
         }
     }
 

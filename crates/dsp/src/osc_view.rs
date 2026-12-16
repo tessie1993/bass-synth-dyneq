@@ -206,6 +206,8 @@ pub struct OscDisplay {
     pub wt: WtView,
     drag: Drag,
     cache: SourceCache,
+    /// What the wavetable stack drew, kept until what it shows changes.
+    stack: wt::Kept,
 }
 
 impl Default for OscDisplay {
@@ -218,6 +220,7 @@ impl Default for OscDisplay {
             wt: WtView::Wave,
             drag: Drag::None,
             cache: SourceCache::default(),
+            stack: wt::Kept::default(),
         }
     }
 }
@@ -270,7 +273,7 @@ impl OscDisplay {
 
     /// The wavetable display of oscillator `osc` in its view (`wt`) for a `w` x `h` canvas into `out`
     /// (`ITEM_FLOATS` per item); returns the item count. Empty outside the Wavetable mode.
-    pub fn wt_view(&self, e: &BassSynthEngine, osc: usize, w: f32, h: f32, out: &mut [f32]) -> usize {
+    pub fn wt_view(&mut self, e: &BassSynthEngine, osc: usize, w: f32, h: f32, out: &mut [f32]) -> usize {
         let Some(p) = e.params.osc_params.get(osc) else {
             return 0;
         };
@@ -280,7 +283,7 @@ impl OscDisplay {
         let mut o = Out { buf: out, n: 0 };
         match self.wt {
             WtView::Wave => wt::wave(e, osc, w, h, &mut o),
-            view => wt::frames(e, p.bank, p.wt_pos, (w, h), view, &mut o),
+            view => wt::frames(e, p.bank, p.wt_pos, (w, h), view, &mut o, &mut self.stack),
         }
         o.n
     }
@@ -1004,7 +1007,7 @@ mod tests {
         assert!((edits[0].1 - 0.7).abs() < 1e-5, "{edits:?}");
     }
 
-    fn wt_items(d: &OscDisplay, e: &BassSynthEngine, w: f32, h: f32) -> Vec<[f32; ITEM_FLOATS]> {
+    fn wt_items(d: &mut OscDisplay, e: &BassSynthEngine, w: f32, h: f32) -> Vec<[f32; ITEM_FLOATS]> {
         let mut buf = vec![0.0; 32768 * ITEM_FLOATS];
         let n = d.wt_view(e, 0, w, h, &mut buf);
         buf.chunks(ITEM_FLOATS).take(n).map(|c| c.try_into().unwrap()).collect()
@@ -1075,13 +1078,13 @@ mod tests {
     fn wavetable_display_is_drawn_only_in_wavetable_mode() {
         let e = engine(0.0);
         for view in [WtView::Wave, WtView::Frames] {
-            let d = OscDisplay {
+            let mut d = OscDisplay {
                 wt: view,
                 ..OscDisplay::default()
             };
-            assert!(!wt_items(&d, &e, W, H).is_empty());
-            assert!(wt_items(&d, &engine(1.0), W, H).is_empty());
-            assert!(wt_items(&d, &e, 0.0, H).is_empty());
+            assert!(!wt_items(&mut d, &e, W, H).is_empty());
+            assert!(wt_items(&mut d, &engine(1.0), W, H).is_empty());
+            assert!(wt_items(&mut d, &e, 0.0, H).is_empty());
         }
     }
 
@@ -1089,9 +1092,9 @@ mod tests {
     fn the_2d_view_draws_the_played_cycle_across_the_canvas_and_the_note_start() {
         let mut e = engine(0.0);
         e.set_param(osc_id(0, 6), 0.5);
-        let d = OscDisplay::default();
+        let mut d = OscDisplay::default();
         for (w, h) in [(W, H), (520.0, 150.0)] {
-            let it = wt_items(&d, &e, w, h);
+            let it = wt_items(&mut d, &e, w, h);
             let wave = of(&it, Style::WtWave);
             assert_eq!(wave.len(), ((w - 12.0) / 2.0) as usize, "one segment per point, closed");
             assert_eq!(wave[0][1], 6.0);
@@ -1114,10 +1117,10 @@ mod tests {
     fn the_3d_view_stacks_every_frame_with_depth_that_follows_the_canvas() {
         let mut e = engine(0.0);
         e.set_param(osc_id(0, 6), 0.4);
-        let d = OscDisplay::for_osc(0);
+        let mut d = OscDisplay::for_osc(0);
         let mut spans = Vec::new();
         for (w, h) in [(W, H), (W, 2.0 * H), (480.0, 2.0 * H)] {
-            let it = wt_items(&d, &e, w, h);
+            let it = wt_items(&mut d, &e, w, h);
             let frames = of(&it, Style::WtFrame);
             let cur = of(&it, Style::WtCurrent);
             assert!(
@@ -1146,7 +1149,7 @@ mod tests {
             "the stack fills a wider canvas: {spans:?}"
         );
         // WT POS 0.4 of 16 frames is frame 6, at 6/15 of the way back
-        let it = wt_items(&d, &e, W, H);
+        let it = wt_items(&mut d, &e, W, H);
         let dot = of(&it, Style::WtCurrent)
             .into_iter()
             .find(|i| i[0] == Shape::Dot as u8 as f32)
@@ -1169,7 +1172,7 @@ mod tests {
         assert_eq!(own, [0, 85, 170, 255]);
         assert!(list.len() >= 32 && list.windows(2).all(|p| p[0].0 < p[1].0));
         assert!(list.iter().any(|f| f.0 == cur && !f.1));
-        let it = wt_items(&OscDisplay::for_osc(0), &e, W, H);
+        let it = wt_items(&mut OscDisplay::for_osc(0), &e, W, H);
         let segs = of(&it, Style::WtCurrent).len() - 1;
         assert_eq!(of(&it, Style::WtFrame).len(), 4 * segs);
         assert_eq!(of(&it, Style::WtMorph).len(), (list.len() - 5) * segs);
@@ -1178,6 +1181,42 @@ mod tests {
         assert_eq!(plain.len(), 32);
         assert!(plain.iter().all(|f| f.1));
         assert_eq!(wt_draw_frames(16, 16, 1.0).1.len(), 16);
+    }
+
+    #[test]
+    fn a_kept_stack_draws_what_a_fresh_one_draws_and_reads_a_changed_table_again() {
+        use crate::wavetable::{SizedTable, SIZED_OK, WT_MORPH_NONE};
+        const CYCLE: usize = 2048;
+        // A 256-frame table: WT POS moves a frame into the drawn list and out of it
+        let mut e = morphed_engine(4);
+        let mut d = OscDisplay::for_osc(0);
+        for view in [WtView::Frames, WtView::Spectrum] {
+            d.wt = view;
+            for step in 0..=32 {
+                let pos = step as f32 / 32.0;
+                e.set_param(osc_id(0, 6), pos);
+                let mut fresh = OscDisplay {
+                    wt: view,
+                    ..OscDisplay::default()
+                };
+                assert_eq!(
+                    wt_items(&mut d, &e, W, H),
+                    wt_items(&mut fresh, &e, W, H),
+                    "{view:?} at {pos}"
+                );
+            }
+        }
+        // Another table in the same bank: what is kept is read again
+        let pcm: Vec<f32> = (0..3 * CYCLE)
+            .map(|i| (core::f32::consts::TAU * (i % CYCLE) as f32 / CYCLE as f32).sin())
+            .collect();
+        let t = SizedTable::build(&pcm, 3, CYCLE, WT_MORPH_NONE).unwrap();
+        assert_eq!(e.wt_lib.set_user_sized(1, &t), SIZED_OK);
+        let mut fresh = OscDisplay {
+            wt: d.wt,
+            ..OscDisplay::default()
+        };
+        assert_eq!(wt_items(&mut d, &e, W, H), wt_items(&mut fresh, &e, W, H));
     }
 
     /// A table of three frames, frame k a sine on harmonic k + 1, as bank 9 of OSC A.
@@ -1218,12 +1257,12 @@ mod tests {
     fn the_spectrum_view_stacks_each_frames_harmonic_levels_and_the_current_frames_stems() {
         let mut e = harmonic_engine();
         e.set_param(osc_id(0, 6), 0.5);
-        let d = OscDisplay {
+        let mut d = OscDisplay {
             wt: WtView::Spectrum,
             ..OscDisplay::default()
         };
         let (w, h) = (320.0, 140.0);
-        let it = wt_items(&d, &e, w, h);
+        let it = wt_items(&mut d, &e, w, h);
         assert!(it.iter().all(|i| i[1] >= 0.0 && i[1] <= w && i[2] >= 0.0 && i[2] <= h));
         assert_eq!(
             of(&it, Style::WtFrame).len(),

@@ -3542,7 +3542,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     let top = 0;
     let bottom = window.innerHeight;
     const vh = window.innerHeight;
-    document.querySelectorAll('.app-header, .app-nav, .app-nav .synth-subtabs').forEach((el) => {
+    document.querySelectorAll('.app-header, .kb-dock-bar, .app-nav, .app-nav .synth-subtabs').forEach((el) => {
       const cs = getComputedStyle(el);
       if (cs.display === 'contents' || cs.display === 'none' || (cs.position !== 'sticky' && cs.position !== 'fixed')) return;
       const r = el.getBoundingClientRect();

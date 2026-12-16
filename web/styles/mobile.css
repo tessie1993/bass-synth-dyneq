@@ -296,14 +296,15 @@
   .kb-dock > .kb-controls-strip,
   .kb-play-area > .kb-quick { display: none; }
 
-  .kb-dock-bar { display: flex; align-items: center; justify-content: space-between; gap: 0; height: 44px; padding: 0 2px; box-sizing: border-box; }
+  /* the bar is the page's transport row: under the header, above the page, always in reach; the keyboard alone stays at the bottom */
+  .kb-dock-bar { position: sticky; top: calc(48px + env(safe-area-inset-top, 0px)); z-index: 44; display: flex; align-items: center; justify-content: space-between; gap: 0; height: 44px; padding: 0 4px; box-sizing: border-box; background: var(--ng-surface-1); border-bottom: 1px solid var(--border-bevel); }
   .kb-dock-handle {
     flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    width: 44px;
+    width: 52px;
     height: 44px;
     padding: 0;
     background: transparent;
@@ -314,34 +315,31 @@
   }
   .kb-dock-handle:focus-visible, .kb-tb-btn:focus-visible { outline: 2px solid var(--s2-cyan-bright); outline-offset: -2px; }
   .kb-dock-caret { width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor; }
-  .kb-dock[data-kb-state="hidden"] .kb-dock-caret { border-top: 0; border-bottom: 5px solid currentColor; }
+  .kb-dock-bar[data-kb-state="hidden"] .kb-dock-caret { border-top: 0; border-bottom: 5px solid currentColor; }
   .kb-tb-bpmgrp { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 1px; }
   .kb-tb-btn {
     flex: 0 0 auto;
     flex-shrink: 1;
     min-width: 44px;
     height: 44px;
-    padding: 0 4px;
-    background: var(--ng-surface-2);
-    border: 1px solid var(--border-bevel);
-    border-radius: 5px;
-    color: var(--text-secondary);
-    font-size: 12px;
-    font-weight: 800;
+    padding: 0 6px;
+    background: var(--ng-surface-3);
+    border: 1px solid var(--ctl-line);
+    border-radius: 6px;
+    color: var(--ng-ink-2);
+    font-family: var(--font-cond);
+    font-size: 13px;
+    font-weight: 700;
     line-height: 1;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
-  .kb-tb-btn.is-active { background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1)); border-color: var(--ng-leaf); color: var(--text-primary); }
-  .kb-tb-arp.is-active { background: color-mix(in srgb, var(--ng-lav-1) 20%, var(--ng-surface-1)); border-color: var(--s2-purple); }
+  .kb-tb-btn.is-active { background: var(--ng-leaf); border-color: var(--ng-leaf); color: var(--ink-on-sig); }
+  .kb-tb-arp.is-active { background: var(--ng-lav-3); border-color: var(--ng-lav-3); color: #10101a; }
   .kb-tb-gear { font-size: 20px; }
   .kb-tb-oct { font-size: 18px; }
   .kb-tb-badge { min-width: 26px; text-align: center; font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--s2-cyan-bright); }
-  .kb-tb-btn.kb-tb-bpm { min-width: 56px; font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
-  .kb-dock[data-kb-state="hidden"] .kb-dock-bar { justify-content: center; gap: 8px; }
-  .kb-dock[data-kb-state="hidden"] .kb-dock-handle { width: 64px; }
-  .kb-dock[data-kb-state="hidden"] .kb-dock-bar > :not(.kb-dock-handle):not(.kb-tb-play):not(.kb-tb-bpmgrp):not(.kb-tb-mod),
-  .kb-dock[data-kb-state="hidden"] .kb-tb-step,
+  .kb-tb-btn.kb-tb-bpm { min-width: 56px; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--ng-ink); }
   .kb-dock[data-kb-state="hidden"] .kb-play-area { display: none; }
 
   .kb-dock .kb-play-area {
@@ -834,7 +832,7 @@
   .bk-page .s2-pitch-knobs .knob-value { white-space: nowrap; }
 
   /* keyboard bar: one octave control, MOD docked; the wheels only when their toggle is on */
-  .kb-dock .kb-tb-octave { min-width: 52px; font-family: var(--font-mono); font-size: 13px; color: var(--s2-cyan-bright); }
+  .kb-dock-bar .kb-tb-octave { min-width: 52px; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--ng-ink); }
   .kb-tb-mod { display: flex; flex: 0 0 auto; }
   .kb-tb-mod > .mod-tray-tab { order: 0; margin: 0; min-width: 52px; height: 44px; min-height: 44px; padding: 0 6px; border-radius: 5px; }
   .kb-tb-mod > .mod-tray-tab[hidden] { display: none; }
@@ -866,7 +864,10 @@
 .kb-sheet .kb-size-btn { min-height: 44px; }
 @media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
   .kb-dock-handle { border: 1px solid var(--border-bevel); border-radius: 5px; box-sizing: border-box; }
-  .kb-dock[data-kb-state="hidden"] .kb-dock-handle { width: 88px; }
+}
+/* phone on its side: the header is gone and the group tabs are the top row, so the bar sticks under them */
+@media (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
+  .kb-dock-bar { top: 44px; }
 }
 @media (max-width: 599.98px), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
   /* The LFO Editor (expand button on the graph) takes the whole viewport */
@@ -969,3 +970,10 @@
   .sq-root[data-mode="clip"]:not(.is-collapsed):has(.sq-roll-box[data-sized]) { height: auto; }
   .sq-roll-box[data-sized] { flex: 0 0 auto; }
 }
+
+/* == CLIP-TOOLBAR-PHONE begin == */
+/* the record row holds six buttons: their longest labels stay on one line */
+@media (max-width: 759.98px) and (orientation: portrait), (max-width: 759.98px) and (min-height: 520.02px) {
+  .sq-toolbar .sq-tb-rec .s2-toggle { font-size: 11px !important; letter-spacing: 0; white-space: nowrap; }
+}
+/* == CLIP-TOOLBAR-PHONE end == */
