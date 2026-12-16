@@ -402,7 +402,12 @@ export function mountKeyboardBar(container, host, modHooks) {
     phoneMq.addEventListener('change', dockTab);
     dockTab();
   }
-  root.insertBefore(dockBar, playArea);
+  // The bar is the page's transport row, not part of the keyboard: it sits under the header and stays there
+  // while the page scrolls; the keyboard alone is left at the bottom.
+  const shellEl = container.closest('.app-shell');
+  const headerEl = shellEl && shellEl.querySelector(':scope > .app-header');
+  if (shellEl && headerEl) headerEl.insertAdjacentElement('afterend', dockBar);
+  else root.insertBefore(dockBar, playArea);
 
   const bendGrp = document.createElement('div');
   bendGrp.className = 'kb-group kb-bend-grp';
@@ -424,6 +429,7 @@ export function mountKeyboardBar(container, host, modHooks) {
     dockState = state;
     if (state !== 'hidden') dockSize = state;
     root.dataset.kbState = state;
+    dockBar.dataset.kbState = state;
     requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     const shown = state !== 'hidden';
     const label = shown ? 'Hide keyboard' : 'Show keyboard';
@@ -619,7 +625,7 @@ export function mountKeyboardBar(container, host, modHooks) {
       content: wrap,
       onClose: () => {
         topStrip.append(voiceGrp, octGrp, tuneGrp, pianoGrp);
-        root.insertBefore(topStrip, dockBar);
+        root.insertBefore(topStrip, playArea);
         wheelsGrp.insertBefore(rangeBox, modStack);
         playArea.insertBefore(quickBar, keysOuter);
         syncAll();

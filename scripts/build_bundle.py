@@ -100,14 +100,33 @@ def strip_esm_syntax(source: str) -> str:
     return cleaned
 
 
+FONT_URL_RE = re.compile(r"url\(\s*[\"']?(?P<path>(?:\.\./|\./)?fonts/[A-Za-z0-9._-]+\.woff2)[\"']?\s*\)")
+FONT_MIME = {".woff2": "font/woff2"}
+
+
+def inline_fonts(css_text: str, css_dir: pathlib.Path) -> str:
+    """Replaces every url(fonts/*.woff2) with a data: URI, so the single file carries its fonts."""
+
+    def data_uri(match: re.Match) -> str:
+        rel = match.group("path")
+        font_path = (css_dir / rel).resolve()
+        if not font_path.is_file():
+            raise FileNotFoundError(f"Font not found: {font_path}")
+        mime = FONT_MIME[font_path.suffix]
+        b64 = base64.b64encode(font_path.read_bytes()).decode("ascii")
+        return f"url(data:{mime};base64,{b64})"
+
+    return FONT_URL_RE.sub(data_uri, css_text)
+
+
 def render_bundle(rebuild_wasm: bool = False) -> str:
     wasm_bytes = ensure_wasm_built(rebuild_wasm)
     wasm_b64 = base64.b64encode(wasm_bytes).decode("ascii")
 
     html_template = INDEX_HTML_PATH.read_text(encoding="utf-8")
-    css_text = CSS_PATH.read_text(encoding="utf-8")
+    css_text = inline_fonts(CSS_PATH.read_text(encoding="utf-8"), CSS_PATH.parent)
     css_text = re.sub(r"</style", r"<\/style", css_text, flags=re.IGNORECASE)
-    mobile_css_text = MOBILE_CSS_PATH.read_text(encoding="utf-8")
+    mobile_css_text = inline_fonts(MOBILE_CSS_PATH.read_text(encoding="utf-8"), MOBILE_CSS_PATH.parent)
     mobile_css_text = re.sub(r"</style", r"<\/style", mobile_css_text, flags=re.IGNORECASE)
 
     unlisted = sorted(p.name for p in (WEB_DIR / "src").glob("*.js") if p.name not in MODULE_ORDER)

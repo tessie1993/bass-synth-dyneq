@@ -5,123 +5,126 @@
 :root {
   color-scheme: dark;
 
-  /* Night Glass palette: every theme colour starts here (canvas reads these too) */
-  --ng-night-0: #0a0616;
-  --ng-night-1: #130c25;
-  --ng-night-2: #1e1639;
-  --ng-night-3: #2d2553;
-  --ng-night-4: #423e7b;
-  --ng-peri: #474f9a;
-  --ng-aub-0: #06030f;
+  /* Graphite palette: every theme colour starts here (canvas reads these too).
+   * Neutral warm greys, one warm signal colour (ember), one cool modulation colour (teal). */
+  --ng-night-0: #0b0b0c;
+  --ng-night-1: #111112;
+  --ng-night-2: #17171a;
+  --ng-night-3: #1f1f23;
+  --ng-night-4: #2a2a2f;
+  --ng-peri: #3b3b42;
+  --ng-aub-0: #070708;
   --ng-aub-1: var(--ng-night-0);
   --ng-aub-2: var(--ng-night-1);
   --ng-violet-1: var(--ng-night-2);
-  --ng-violet-2: #262047;
+  --ng-violet-2: #1b1b1e;
   --ng-violet-3: var(--ng-night-3);
-  --ng-lav-1: #6e62b4;
-  --ng-lav-2: #8c84be;
-  --ng-lav-3: #b9b2f2;
-  --ng-sheen: #d9d2f5;
-  --ng-shadow: #030108;
+  --ng-lav-1: #6a6a9c;
+  --ng-lav-2: #8f8fb8;
+  --ng-lav-3: #b9b9e6;
+  --ng-sheen: #e9e6dd;
+  --ng-shadow: #000000;
 
-  /* glass composites, for places that need an opaque equivalent */
-  --ng-surface-0: #0f0a1e;
-  --ng-surface-1: #1a1433;
-  --ng-surface-2: #1c1535;
-  --ng-surface-3: #241d43;
-  --ng-surface-4: #312b4e;
-  --ng-line: #3d3566;
-  --ng-line-hi: #7a73a6;
+  /* flat surfaces: no glass, an opaque fill and a one-pixel line */
+  --ng-surface-0: #0c0c0d;
+  --ng-surface-1: #131315;
+  --ng-surface-2: #19191c;
+  --ng-surface-3: #222226;
+  --ng-surface-4: #2c2c31;
+  --ng-line: #34343a;
+  --ng-line-hi: #66666f;
 
-  --ng-ink: #f6f3fc;
-  --ng-ink-2: #d5d1e6;
-  --ng-ink-3: #b2accc;
-  --ng-ink-4: #a097c6;
-  --ng-ink-off: #7f7c9d;
+  --ng-ink: #f5f2ea;
+  --ng-ink-2: #d8d4c9;
+  --ng-ink-3: #aba79c;
+  --ng-ink-4: #8c887f;
+  --ng-ink-off: #64615b;
 
-  --ng-leaf-deep: #264019;
-  --ng-leaf-lo: #5c893b;
-  --ng-leaf-mid: #7faf52;
-  --ng-leaf: #97c966;
-  --ng-leaf-hi: #bcdf90;
-  --ng-leaf-glint: #d7eebc;
-  --ng-gold-deep: #563d1b;
-  --ng-gold-lo: #af8340;
-  --ng-gold-mid: #cba15a;
-  --ng-gold: #e6be72;
-  --ng-gold-hi: #f3dca9;
-  --ng-gold-glint: #f8eed5;
-  --ng-alert: #f3dca9;
-  --ng-alert-hi: #f8eed5;
+  /* ember: the signal colour */
+  --ng-leaf-deep: #4f1a08;
+  --ng-leaf-lo: #a83a18;
+  --ng-leaf-mid: #e0532a;
+  --ng-leaf: #ff6b3d;
+  --ng-leaf-hi: #ff9370;
+  --ng-leaf-glint: #ffd0bf;
+  /* teal: the modulation colour */
+  --ng-gold-deep: #0b3532;
+  --ng-gold-lo: #1c766f;
+  --ng-gold-mid: #2fa197;
+  --ng-gold: #4ccfc2;
+  --ng-gold-hi: #8fe5dc;
+  --ng-gold-glint: #cdf5f0;
+  --ng-alert: #ffb454;
+  --ng-alert-hi: #ffd596;
 
-  --chrome-hi: #f8f8fe;
-  --chrome-mid: #bcbccd;
-  --chrome-lo: #67667f;
-  --chrome-deep: #3a3756;
+  --chrome-hi: #f7f5ee;
+  --chrome-mid: #bdb9ae;
+  --chrome-lo: #6c6962;
+  --chrome-deep: #383633;
 
-  /* plot wells: dark glass lit from below by the trace colour */
-  --plot-well: #08060f;
-  --plot-lit-sig: #22331a;
-  --plot-lit-mod: #3a2d16;
-  --plot-lit-mid: #120c22;
-  --plot-ink: #efeaf8;
-  --plot-bloom: 7;
-  --plot-trace: 2.7;
+  /* plot wells: flat black, a trace's own colour tints the foot of the well */
+  --plot-well: #070708;
+  --plot-lit-sig: #2a140b;
+  --plot-lit-mod: #0b2422;
+  --plot-lit-mid: #101012;
+  --plot-ink: #f1ede4;
+  --plot-bloom: 0;
+  --plot-trace: 2.4;
 
-  /* glass recipe */
-  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0, rgba(255, 255, 255, 0.035) 16%, rgba(255, 255, 255, 0) 36%, rgba(255, 255, 255, 0) 82%, rgba(255, 255, 255, 0.035) 100%);
-  --glass-body: linear-gradient(180deg, rgba(84, 76, 156, 0.4) 0, rgba(45, 37, 83, 0.3) 42%, rgba(24, 17, 48, 0.52) 100%);
-  --glass-fill: var(--glass-sheen), var(--glass-body);
-  --glass-light-sig: radial-gradient(70% 42% at 18% 0, rgba(151, 201, 102, 0.1), transparent 72%);
-  --glass-light-mod: radial-gradient(70% 42% at 18% 0, rgba(230, 190, 114, 0.1), transparent 72%);
-  --glass-solid: #221b40;
-  --glass-blur: blur(28px) saturate(170%) brightness(1.05);
-  --glass-blur-bar: blur(20px) saturate(160%);
-  --glass-border: rgba(196, 186, 246, 0.13);
-  --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.17), inset 1px 0 0 rgba(255, 255, 255, 0.05), inset -1px 0 0 rgba(255, 255, 255, 0.02), inset 0 -1px 0 rgba(8, 4, 20, 0.55);
-  --glass-drop: 0 1px 2px rgba(0, 0, 0, 0.45), 0 22px 44px -14px rgba(5, 2, 14, 0.8);
-  --glass-drop-phone: 0 10px 22px -12px rgba(4, 2, 10, 0.8);
-  --glass-rim-sig: inset 0 1px 0 rgba(188, 223, 144, 0.42);
-  --glass-rim-mod: inset 0 1px 0 rgba(243, 220, 169, 0.42);
-  --glass-card-phone: radial-gradient(90% 60% at 10% 0, rgba(116, 88, 200, 0.3), transparent 70%), linear-gradient(180deg, #2b2453 0, #211a42 50%, #1a1436 100%);
-  --pocket-fill: linear-gradient(180deg, rgba(8, 5, 20, 0.42), rgba(8, 5, 20, 0.26));
-  --pocket-line: rgba(196, 186, 246, 0.07);
-  --pocket-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 0 rgba(255, 255, 255, 0.045);
-  --popover: #1f1736;
-  --glow-sig: rgba(151, 201, 102, 0.55);
-  --glow-mod: rgba(230, 190, 114, 0.5);
+  /* flat recipe: the glass layers are kept as names so every rule stays valid, each one is empty */
+  --glass-sheen: none;
+  --glass-body: none;
+  --glass-fill: none;
+  --glass-light-sig: none;
+  --glass-light-mod: none;
+  --glass-solid: #1c1c1f;
+  --glass-blur: none;
+  --glass-blur-bar: none;
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --glass-edge: none;
+  --glass-drop: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --glass-drop-phone: none;
+  --glass-rim-sig: none;
+  --glass-rim-mod: none;
+  --glass-card-phone: #17171a;
+  --pocket-fill: linear-gradient(180deg, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.3));
+  --pocket-line: rgba(255, 255, 255, 0.05);
+  --pocket-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  --popover: #1d1d20;
+  --glow-sig: rgba(255, 107, 61, 0.5);
+  --glow-mod: rgba(76, 207, 194, 0.5);
 
   /* controls */
-  --ctl-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0, rgba(255, 255, 255, 0.035) 55%, rgba(255, 255, 255, 0.02) 100%);
-  --ctl-line: rgba(160, 150, 214, 0.34);
-  --ctl-line-bottom: rgba(60, 52, 104, 0.6);
-  --ctl-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 1px 2px rgba(0, 0, 0, 0.38);
-  --on-sig-bg: linear-gradient(180deg, rgba(151, 201, 102, 0.34) 0, rgba(92, 137, 59, 0.2) 100%);
-  --on-sig-line: rgba(188, 223, 144, 0.78);
-  --on-sig-shine: rgba(215, 238, 188, 0.38);
-  --on-mod-bg: linear-gradient(180deg, rgba(230, 190, 114, 0.32) 0, rgba(175, 131, 64, 0.18) 100%);
-  --on-mod-line: rgba(243, 220, 169, 0.78);
-  --on-mod-shine: rgba(248, 238, 213, 0.36);
-  --field-fill: rgba(8, 5, 18, 0.58);
-  --field-line: rgba(150, 140, 204, 0.3);
-  --field-line-top: rgba(4, 2, 10, 0.7);
-  --field-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6), 0 1px 0 rgba(255, 255, 255, 0.055);
-  --header-glass: linear-gradient(180deg, rgba(30, 22, 57, 0.72), rgba(16, 11, 34, 0.6));
-  --dock-glass: linear-gradient(180deg, rgba(36, 28, 68, 0.72), rgba(12, 8, 24, 0.9));
-  --nav-glass: linear-gradient(180deg, rgba(30, 22, 57, 0.8), rgba(10, 6, 22, 0.94));
-  --key-white: linear-gradient(180deg, #c4bedb 0, #ebe8f4 9%, #f3f1f9 76%, #d4cfe6 100%);
-  --key-white-edge: #9c93b3;
-  --key-white-lip: #bdb4cf;
-  --key-black: linear-gradient(180deg, #342b55 0, #1b1532 60%, #0b0818 100%);
-  --knob-trough: #07040f;
-  --knob-cap-0: #5a5386;
-  --knob-cap-1: #2b2549;
-  --knob-cap-2: #110d21;
-  --led-off: radial-gradient(circle at 38% 30%, #3b3460, #0d0a1c 75%);
-  --led-on: radial-gradient(circle at 38% 30%, #f4ffe6 0, var(--ng-leaf-hi) 30%, var(--ng-leaf) 55%, var(--ng-leaf-deep) 100%);
-  --backdrop: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(4, 2, 10, 0.55) 100%), radial-gradient(900px 620px at 10% -10%, rgba(126, 96, 214, 0.65), transparent 64%), radial-gradient(860px 640px at 98% 106%, rgba(71, 79, 154, 0.55), transparent 62%), radial-gradient(620px 380px at 52% 112%, rgba(230, 190, 114, 0.13), transparent 70%), radial-gradient(560px 420px at 72% 14%, rgba(151, 201, 102, 0.08), transparent 70%), radial-gradient(700px 500px at 32% 62%, rgba(66, 62, 123, 0.45), transparent 70%), radial-gradient(640px 420px at 62% 28%, rgba(98, 86, 196, 0.38), transparent 70%), linear-gradient(180deg, #160e2b 0, #0d0820 60%, var(--ng-night-0) 100%);
-  /* --backdrop as seen through saturate(170%) brightness(1.05): panels paint it instead of a live backdrop-filter */
-  --glass-under: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(5, 1, 16, 0.55) 100%), radial-gradient(900px 620px at 10% -10%, rgba(143, 90, 255, 0.65), transparent 64%), radial-gradient(860px 640px at 98% 106%, rgba(66, 80, 214, 0.55), transparent 62%), radial-gradient(620px 380px at 52% 112%, rgba(255, 197, 62, 0.13), transparent 70%), radial-gradient(560px 420px at 72% 14%, rgba(135, 224, 47, 0.08), transparent 70%), radial-gradient(700px 500px at 32% 62%, rgba(68, 61, 170, 0.45), transparent 70%), radial-gradient(640px 420px at 62% 28%, rgba(104, 83, 255, 0.38), transparent 70%), linear-gradient(180deg, #1a0c40 0, #0f0631 60%, #0c0521 100%);
+  --ctl-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.03));
+  --ctl-line: #3a3a41;
+  --ctl-line-bottom: #242428;
+  --ctl-shadow: none;
+  --on-sig-bg: linear-gradient(180deg, #ff6b3d, #f2552a);
+  --on-sig-line: #ff9370;
+  --on-sig-shine: transparent;
+  --on-mod-bg: linear-gradient(180deg, #4ccfc2, #35b3a6);
+  --on-mod-line: #8fe5dc;
+  --on-mod-shine: transparent;
+  --field-fill: #0e0e10;
+  --field-line: #34343a;
+  --field-line-top: #050506;
+  --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+  --header-glass: linear-gradient(180deg, #151517, #121214);
+  --dock-glass: linear-gradient(180deg, #17171a, #101012);
+  --nav-glass: linear-gradient(180deg, #151517, #0e0e10);
+  --key-white: linear-gradient(180deg, #d9d5cb 0, #f1eee6 12%, #f4f1ea 78%, #d8d3c8 100%);
+  --key-white-edge: #8f8b82;
+  --key-white-lip: #c9c4b8;
+  --key-black: linear-gradient(180deg, #2c2c30 0, #17171a 60%, #0a0a0b 100%);
+  --knob-trough: #0a0a0b;
+  --knob-cap-0: #3a3a40;
+  --knob-cap-1: #252529;
+  --knob-cap-2: #161618;
+  --led-off: radial-gradient(circle at 38% 30%, #3a3a40, #141416 75%);
+  --led-on: radial-gradient(circle at 38% 30%, #fff1ea 0, var(--ng-leaf-hi) 30%, var(--ng-leaf) 55%, var(--ng-leaf-deep) 100%);
+  --backdrop: linear-gradient(180deg, #101012 0, #0b0b0c 100%);
+  /* the same flat field under a panel that used to blur it */
+  --glass-under: linear-gradient(180deg, #101012 0, #0b0b0c 100%);
   --glass-under-fixed: fixed, fixed, fixed, fixed, fixed, fixed, fixed, fixed;
 
   /* app tokens, mapped onto the palette */
@@ -174,9 +177,23 @@
   --eqc-fft: var(--ng-violet-3);
   --eqc-hplp: var(--ng-alert);
 
-  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* type: Barlow for text, Barlow Semi Condensed for labels and buttons, IBM Plex Mono for readouts (web/fonts) */
+  --font-ui: "Bass Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-cond: "Bass Sans Condensed", "Bass Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Bass Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ink-on-sig: #1a0a04;
+  --ink-on-mod: #04110f;
 }
+
+/* The interface fonts, latin subset; scripts/build_bundle.py inlines them into the single-file build */
+@font-face { font-family: "Bass Sans"; font-weight: 400; font-style: normal; font-display: swap; src: url(../fonts/sans-400.woff2) format("woff2"); }
+@font-face { font-family: "Bass Sans"; font-weight: 500; font-style: normal; font-display: swap; src: url(../fonts/sans-500.woff2) format("woff2"); }
+@font-face { font-family: "Bass Sans"; font-weight: 600; font-style: normal; font-display: swap; src: url(../fonts/sans-600.woff2) format("woff2"); }
+@font-face { font-family: "Bass Sans Condensed"; font-weight: 500; font-style: normal; font-display: swap; src: url(../fonts/sans-cond-500.woff2) format("woff2"); }
+@font-face { font-family: "Bass Sans Condensed"; font-weight: 600; font-style: normal; font-display: swap; src: url(../fonts/sans-cond-600.woff2) format("woff2"); }
+@font-face { font-family: "Bass Sans Condensed"; font-weight: 700; font-style: normal; font-display: swap; src: url(../fonts/sans-cond-700.woff2) format("woff2"); }
+@font-face { font-family: "Bass Mono"; font-weight: 400; font-style: normal; font-display: swap; src: url(../fonts/mono-400.woff2) format("woff2"); }
+@font-face { font-family: "Bass Mono"; font-weight: 500; font-style: normal; font-display: swap; src: url(../fonts/mono-500.woff2) format("woff2"); }
 
 *,
 *::before,
@@ -4802,3 +4819,265 @@ body {
   .main-workspace.is-split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: stretch; gap: 4px; overflow: hidden; }
   .main-workspace.is-split > #eq-pane { height: 100%; overflow: auto; margin-top: 0; }
 }
+
+/* ==========================================================
+ * GRAPHITE: flat controls and the type scale
+ * Labels and buttons are the condensed face, readouts the mono face; a control that is on is a solid fill.
+ * ========================================================== */
+html,
+body {
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* knobs: a flat disc with a thin rim and a plain arc in the control's own colour */
+.knob-cap { fill: var(--ng-surface-3); stroke: var(--ng-line-hi); stroke-width: 1.5; filter: none; }
+.knob-track-bg { stroke: var(--ng-surface-0); stroke-width: 5; filter: none; }
+.knob-track-val { stroke-width: 3; filter: none; }
+.app-shell .s2-osc-panel .knob-track-val,
+.app-shell .s2-sub-panel .knob-track-val,
+.app-shell .s2-noise-panel .knob-track-val,
+.app-shell .s2-filter-panel .knob-track-val { stroke: var(--ng-leaf) !important; marker-end: none; }
+.app-shell .s2-env-panel .knob-track-val,
+.app-shell .s2-lfo-panel .knob-track-val,
+.app-shell .s2-macro-panel .knob-track-val,
+.app-shell .pg-mtx-panel .knob-track-val { stroke: var(--ng-gold) !important; marker-end: none; filter: none; }
+.app-shell .knob-pointer { stroke: var(--ng-ink); }
+.knob-mod-ring { filter: none; }
+.knob-mod-dot { color: var(--ng-gold-hi); }
+.knob-label { font-family: var(--font-cond); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; color: var(--ng-ink-3); }
+.knob-value { font-size: 11px; font-weight: 500; color: var(--ng-ink); }
+
+/* labels */
+.s2-micro-lbl,
+.sq-field-lbl,
+.pg-strip-cap {
+  font-family: var(--font-cond);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ng-ink-3);
+}
+
+/* buttons */
+.s2-toggle,
+.s2-mini-btn,
+.s2-flt-tab,
+.s2-shape-btn,
+.hdr-btn,
+.mode-tab {
+  font-family: var(--font-cond);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.s2-toggle {
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--ctl-line);
+  border-radius: 6px;
+  background: var(--ng-surface-3);
+  color: var(--ng-ink-2);
+}
+
+.s2-toggle.is-active,
+.s2-toggle.is-active.is-cyan,
+.s2-toggle.is-active.is-green {
+  background: var(--ng-leaf);
+  border-color: var(--ng-leaf);
+  color: var(--ink-on-sig);
+}
+
+.s2-toggle.is-active.is-amber {
+  background: var(--ng-gold);
+  border-color: var(--ng-gold);
+  color: var(--ink-on-mod);
+}
+
+.s2-toggle.is-active.is-purple {
+  background: var(--ng-lav-3);
+  border-color: var(--ng-lav-3);
+  color: #10101a;
+}
+
+.s2-mini-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--ctl-line);
+  border-radius: 6px;
+  background: var(--ng-surface-3);
+  color: var(--ng-ink-2);
+}
+
+.s2-mini-btn.is-active {
+  background: var(--ng-leaf);
+  border-color: var(--ng-leaf);
+  color: var(--ink-on-sig);
+}
+
+.s2-step-btn {
+  min-width: 28px;
+  min-height: 28px;
+  background: var(--ng-surface-3);
+  color: var(--ng-ink);
+  font-size: 14px;
+}
+
+.s2-step-btn:active {
+  background: var(--ng-leaf);
+  color: var(--ink-on-sig);
+}
+
+.s2-stepper {
+  border: 1px solid var(--ctl-line);
+  border-radius: 6px;
+  background: var(--ng-surface-1);
+}
+
+.s2-step-val {
+  min-width: 30px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.s2-flt-tab {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--ctl-line);
+  border-radius: 6px;
+  background: var(--ng-surface-3);
+  color: var(--ng-ink-3);
+}
+
+.s2-flt-tab.is-active {
+  background: var(--ng-leaf);
+  border-color: var(--ng-leaf);
+  color: var(--ink-on-sig);
+}
+
+.s2-shape-btn {
+  min-height: 36px;
+  border: 1px solid var(--ctl-line);
+  border-radius: 6px;
+  background: var(--ng-surface-3);
+  color: var(--ng-ink-3);
+}
+
+.s2-shape-btn.is-active {
+  background: var(--ng-leaf);
+  border-color: var(--ng-leaf);
+  color: var(--ink-on-sig);
+}
+
+.hdr-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--ctl-line);
+  border-radius: 6px;
+  background: var(--ng-surface-3);
+  color: var(--ng-ink-2);
+}
+
+.mode-tab {
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  color: var(--ng-ink-3);
+}
+
+.mode-tab.is-active,
+.mode-tab[aria-pressed="true"] {
+  background: var(--ng-leaf);
+  color: var(--ink-on-sig);
+  box-shadow: none;
+}
+
+/* fields */
+.s2-select {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--field-line);
+  border-radius: 6px;
+  background: var(--field-fill);
+  color: var(--ng-ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.s2-num-input {
+  min-height: 28px;
+  border: 1px solid var(--field-line);
+  border-radius: 6px;
+  background: var(--field-fill);
+  font-size: 12px;
+}
+
+/* panels */
+.s2-panel {
+  background: var(--ng-night-2);
+  border: 1px solid var(--ng-line);
+  border-radius: 10px;
+}
+
+.s2-panel-head {
+  min-height: 36px;
+  padding: 6px 10px;
+  background: var(--ng-surface-3);
+  border-bottom: 1px solid var(--ng-line);
+}
+
+.s2-panel-title {
+  font-family: var(--font-cond);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.s2-osc-chassis {
+  background: var(--ng-surface-3);
+}
+
+.s2-osc-chassis .knob-label { color: var(--ng-ink-3); text-shadow: none; }
+.s2-osc-chassis .knob-value { background: none; padding: 0; }
+
+.s2-led-btn {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  border: 2px solid var(--ng-line-hi);
+  background: var(--ng-surface-1);
+}
+
+.s2-led-btn.is-on {
+  background: var(--ng-leaf);
+  border-color: var(--ng-leaf-hi);
+  box-shadow: none;
+}
+
+/* the page tabs of the synth */
+.synth-subtab-btn {
+  border: 1px solid var(--ng-line);
+  border-radius: 6px;
+  background: var(--ng-surface-2);
+  color: var(--ng-ink-3);
+  font-family: var(--font-cond);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.synth-subtab-btn.is-active {
+  background: var(--ng-surface-4);
+  border-color: var(--ng-leaf);
+  color: var(--ng-ink);
+}
+
+/* clip and arp: the same flat buttons */
+.sq-root[data-mode="arp"], .sq-tab-arp { --sq-acc-ink: #10101a; }
+.sq-seg { border: 1px solid var(--sq-line); border-radius: 6px; }
+.sq-seg-btn { background: var(--ng-surface-3); color: var(--ng-ink-3); font-family: var(--font-cond); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
+.sq-seg-btn + .sq-seg-btn { border-left: 1px solid var(--sq-line); }
+.sq-seg-btn.is-active { background: var(--sq-acc); color: var(--sq-acc-ink); }
+.sq-check.is-on .sq-check-box { background: var(--sq-acc); box-shadow: none; }
