@@ -130,9 +130,19 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       error = String(err && err.message ? err.message : err);
     }
     if (msg.seq) this.ack = msg.seq;
-    if (msg.tick) this._tick(true);
+    if (msg.tick) {
+      let patch;
+      if (this.ptr && !this.viewWait) {
+        const n = this.ex.engine_view_project(this.ptr);
+        if (n) {
+          this.viewWait = true;
+          patch = new Uint8Array(this.ex.memory.buffer, this.ex.engine_view_ptr(this.ptr), n).slice();
+        }
+      }
+      this._tick(true, patch);
+    }
     if (msg.id) this.port.postMessage({ id: msg.id, results, error });
-    if (this.ptr) this._view();
+    if (this.ptr && !msg.tick) this._view();
   }
 
   _view() {
@@ -152,7 +162,12 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const telemetry = this._f32(ex.engine_telemetry_ptr(p), ex.engine_telemetry_len()).slice();
     const bandCurves = [];
     const bins = this.curveBins;
-    for (let b = 0; b < this.eqBands; b++) bandCurves.push(this._f32(ex.engine_band_curve_ptr(p, b), bins).slice());
+    const transfer = [telemetry.buffer];
+    for (let b = 0; b < this.eqBands; b++) {
+      const c = this._f32(ex.engine_band_curve_ptr(p, b), bins).slice();
+      bandCurves.push(c);
+      transfer.push(c.buffer);
+    }
     const rsCurve = this._f32(ex.engine_eq_curve_rs_ptr(p), 2 * bins).slice();
     const views = ex.mod_view(p);
     const modView = this._f32(ex.engine_ext_pcm_ptr(p), views).slice();
@@ -162,7 +177,9 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const snap = this._f32(ex.engine_params_snapshot_ptr(p), len).slice();
     const n = ex.engine_params_changed(p);
     const changed = new Uint32Array(ex.memory.buffer, ex.engine_params_changed_ptr(p), n).slice();
-    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, changed, ack: this.ack, patch });
+    transfer.push(rsCurve.buffer, modView.buffer, lfoTraces.buffer, snap.buffer, changed.buffer);
+    if (patch) transfer.push(patch.buffer);
+    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, changed, ack: this.ack, patch }, transfer);
   }
 
   // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread; a bounce take

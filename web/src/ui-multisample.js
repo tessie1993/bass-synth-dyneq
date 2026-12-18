@@ -3,6 +3,7 @@
 // the green progress bar and the label all come from the Rust side (crates/dsp/src/multisample.rs,
 // ms_view / ms_label) as rectangles and text; this module paints them and forwards taps and choices.
 
+import { mbText } from './web-audio.js';
 import { UI_THEME, uiTint } from './ui-theme.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
 import { ASSET_ACCEPT, ASSET_TARGET, importAndReport, onAssetChange, pickFiles, removeUserItem, userInstrumentPack, useInstrument } from './asset-import.js';
@@ -72,7 +73,7 @@ export function openInstrumentMenu(synth, o) {
       const pick = document.createElement('button');
       pick.type = 'button';
       pick.className = 's2-toggle s2-menu-item ai-menu-item';
-      pick.textContent = `${e.name} · ${e.zones} zones · ${(Number(e.bytes || 0) / 1048576).toFixed(1)} MB`;
+      pick.textContent = `${e.name} · ${e.zones} zones · ${mbText(e.bytes, 1)}`;
       pick.addEventListener('click', () => {
         closeActiveSheet();
         synth.pushUndo();

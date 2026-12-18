@@ -2,40 +2,22 @@
   "asset-import.js": {
     "Math.max": 4,
     "Math.min": 1,
-    "Math.round": 1,
-    "num 1048576": 1,
-    "toFixed": 2
+    "Math.round": 1
   },
   "content-packs.js": {
-    "Math.floor": 1,
     "Math.round": 4,
-    "num 1000": 1,
     "num 3": 1,
     "num 4": 1,
-    "num 9": 1,
-    "toFixed": 1
+    "num 9": 1
   },
   "conv-ir.js": {
     "Math.max": 1,
-    "Math.round": 3,
-    "toFixed": 2
-  },
-  "device-store.js": {
-    "Math.round": 1,
-    "num 1000000": 1,
-    "num 1000000000": 1,
-    "toFixed": 1
-  },
-  "file-store.js": {
-    "num 12": 1,
-    "num 4": 1
+    "Math.round": 3
   },
   "main.js": {
     "Math.ceil": 1,
     "Math.max": 2,
     "Math.min": 1,
-    "Math.round": 1,
-    "num 10": 2,
     "num 100": 1,
     "num 12000": 1
   },
@@ -63,10 +45,6 @@
     "num 8": 2,
     "toFixed": 1
   },
-  "ref-preset-import.js": {
-    "Math.round": 1,
-    "num 1048576": 1
-  },
   "ui-clip.js": {
     "Math.floor": 3,
     "Math.max": 1,
@@ -84,54 +62,7 @@
     "num 8": 8
   },
   "ui-eq.js": {
-    "Math.abs": 15,
-    "Math.floor": 6,
-    "Math.hypot": 4,
-    "Math.max": 37,
-    "Math.min": 26,
-    "Math.round": 32,
-    "num 0.12": 1,
-    "num 0.3": 2,
-    "num 0.42": 1,
-    "num 0.65": 1,
-    "num 0.72": 1,
-    "num 0.82": 1,
-    "num 1.12": 1,
-    "num 10": 1,
-    "num 100": 15,
-    "num 1000": 1,
-    "num 105": 1,
-    "num 127": 8,
-    "num 128": 2,
-    "num 14": 2,
-    "num 140": 1,
-    "num 145": 1,
-    "num 150": 1,
-    "num 16": 1,
-    "num 190": 1,
-    "num 200": 1,
-    "num 215": 1,
-    "num 24": 3,
-    "num 25": 1,
-    "num 26": 2,
-    "num 3": 2,
-    "num 30": 1,
-    "num 32": 1,
-    "num 4": 5,
-    "num 45": 1,
-    "num 48": 2,
-    "num 5": 5,
-    "num 55": 1,
-    "num 6": 1,
-    "num 60": 3,
-    "num 62": 1,
-    "num 65": 2,
-    "num 68": 1,
-    "num 8": 1,
-    "num 80": 1,
-    "num 90": 1,
-    "parseFloat": 3,
-    "toFixed": 30
+    "num 32": 1
   },
   "ui-fx.js": {
     "Math.min": 3,
@@ -170,11 +101,9 @@
     "toFixed": 2
   },
   "ui-multisample.js": {
-    "num 1048576": 1,
     "num 3": 1,
     "num 4": 1,
-    "num 5": 2,
-    "toFixed": 1
+    "num 5": 2
   },
   "ui-seq.js": {
     "Math.max": 1,
@@ -216,8 +145,7 @@
   },
   "web-audio.js": {
     "Math.min": 7,
-    "Math.round": 4,
-    "num 1048576": 3,
+    "Math.round": 1,
     "num 3": 1,
     "num 4": 1,
     "num 5": 1,

@@ -3,6 +3,7 @@
 // carry their tables. What a reference is, the move's steps and the checks are the Rust engine's
 // (crates/formats/src/device_store.rs); this module moves bytes.
 
+import { bytesText } from './web-audio.js';
 import { storeBackendKind, storeReadBytes, storeWriteBytes } from './file-store.js';
 import { storeEmbeddedTable, readUserTable, readUserPcm } from './asset-import.js';
 import { RPI_TABLE_KEY } from './ref-preset-import.js';
@@ -94,7 +95,7 @@ function _dvSamePcm(a, b) {
   return true;
 }
 
-const _dvSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+const _dvSize = (b) => bytesText(b);
 
 // Tables older imports kept in browser storage for preset `name` -> the table library, verified, and the
 // preset's patch in `list` pointing at them. Returns the new list text.
@@ -136,14 +137,15 @@ async function _dvOpen(host) {
     );
     return 'browser';
   }
-  const found = Number(_dvJson(await _dvRead(_DV_VERSION), {}).version) || 0;
+  const [rawVersion, rawPresets, rawUserWt] = await Promise.all([_dvRead(_DV_VERSION), _dvRead(_DV_PRESETS), _dvRead(_DV_USER_WT)]);
+  const found = Number(_dvJson(rawVersion, {}).version) || 0;
   const localPresets = _dvLocal(_DV_LS_PRESETS);
   const tableKeys = _dvLocalKeys(RPI_TABLE_KEY);
   const localWt = _dvLocal(_DV_LS_USER_WT);
   const local = (localPresets != null ? _DV_STEP.PRESETS : 0) | (tableKeys.length ? _DV_STEP.TABLES : 0) | (localWt != null ? _DV_STEP.USER_WT : 0);
   const { steps, version } = host.storeSteps(found, local);
-  let presets = (await _dvRead(_DV_PRESETS)) || '[]';
-  let harmonics = _dvJson(await _dvRead(_DV_USER_WT), null);
+  let presets = rawPresets || '[]';
+  let harmonics = _dvJson(rawUserWt, null);
   const problems = [];
   const drop = [];
   let listOk = true;

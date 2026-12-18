@@ -1109,30 +1109,12 @@ export function mountDynamicEqUi(container, host, modHooks) {
     }));
   };
 
-  const knobDryWet = makeTopKnob(PID.dryWet, {
-    label: 'DRY/WET', color: UI_THEME.sig,
-    format: (v) => `${(v * 100).toFixed(1)}%`,
-  });
-  const knobShift = makeTopKnob(PID.shiftSt, {
-    label: 'SHIFT', color: UI_THEME.mod,
-    format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} st`,
-  });
-  const knobInput = makeTopKnob(PID.inputGain, {
-    label: 'INPUT', color: UI_THEME.sig,
-    format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
-  });
-  const knobOutput = makeTopKnob(PID.outputGain, {
-    label: 'OUTPUT', color: UI_THEME.sig,
-    format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
-  });
-  const knobSaturation = makeTopKnob(PID.softSat, {
-    label: 'SATURATION', color: UI_THEME.modHi,
-    format: (v) => `${(v * 100).toFixed(1)}%`,
-  });
-  const knobAnalog = makeTopKnob(PID.analog, {
-    label: 'ANALOG', color: UI_THEME.modHi,
-    format: (v) => `${(v * 100).toFixed(1)}%`,
-  });
+  const knobDryWet = makeTopKnob(PID.dryWet, { label: 'DRY/WET', color: UI_THEME.sig });
+  const knobShift = makeTopKnob(PID.shiftSt, { label: 'SHIFT', color: UI_THEME.mod });
+  const knobInput = makeTopKnob(PID.inputGain, { label: 'INPUT', color: UI_THEME.sig });
+  const knobOutput = makeTopKnob(PID.outputGain, { label: 'OUTPUT', color: UI_THEME.sig });
+  const knobSaturation = makeTopKnob(PID.softSat, { label: 'SATURATION', color: UI_THEME.modHi });
+  const knobAnalog = makeTopKnob(PID.analog, { label: 'ANALOG', color: UI_THEME.modHi });
 
   const barStrip = document.createElement('div');
   barStrip.className = 'meq-bar-strip';

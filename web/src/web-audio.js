@@ -243,6 +243,12 @@ export const eqChromeTop = (acc, cssTop, top, h, vh) => _aeEx.eq_chrome_top(acc,
 // Lit cells of the header output meter, and its bitmap width (one px per cell)
 export const meterCells = (l, r) => _aeEx.ui_meter_cells(l, r);
 export const meterCellCount = () => _aeEx.ui_meter_cell_count();
+// Storage size, megabytes, seconds, header BPM and content-pack id (Rust ui_law.rs)
+export const bytesText = (bytes) => _aeUiText(_aeEx.ui_bytes_text(Number(bytes) || 0));
+export const mbText = (bytes, digits = 1) => _aeUiText(_aeEx.ui_mb_text(Number(bytes) || 0, digits >>> 0));
+export const secondsText = (sec, digits = 2, space = true) => _aeUiText(_aeEx.ui_seconds_text(Number(sec) || 0, digits >>> 0, space ? 1 : 0));
+export const bpmText = (bpm) => _aeUiText(_aeEx.ui_bpm_text(Number(bpm)));
+export const packIdOfItem = (itemId) => _aeEx.ui_pack_id_of_item(itemId >>> 0);
 // Controls of oscillator `osc` in mode `mode` (crates/dsp/src/osc_panel.rs), in display order:
 // [{ kind, id, size, accent, pane, label, options }]
 export const oscPanelLayout = (osc, mode) => _aeShellJson(_aeEx.osc_panel_json(osc, mode));
@@ -433,8 +439,8 @@ function _aeSame(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (a.r !== b.r || a.data.byteLength !== b.data.byteLength) return false;
-  const x = new Uint8Array(a.data.buffer);
-  const y = new Uint8Array(b.data.buffer);
+  const x = new Uint8Array(a.data.buffer, a.data.byteOffset, a.data.byteLength);
+  const y = new Uint8Array(b.data.buffer, b.data.byteOffset, b.data.byteLength);
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
   return true;
 }
@@ -492,6 +498,9 @@ export class WebAudioHost {
       view: new Set(),
       tick: new Set(),
       patch: new Set(),
+      'patch-assets': new Set(),
+      'patch-exported': new Set(),
+      curves: new Set(),
     };
   }
 
@@ -611,7 +620,11 @@ export class WebAudioHost {
     this._sampleRate = ctx.sampleRate;
 
     const blobUrl = URL.createObjectURL(new Blob([WORKLET_PROCESSOR_SOURCE], { type: 'application/javascript' }));
-    await ctx.audioWorklet.addModule(blobUrl);
+    try {
+      await ctx.audioWorklet.addModule(blobUrl);
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
     const node = new AudioWorkletNode(ctx, 'bass-synth-worklet', {
       numberOfInputs: 0,
       numberOfOutputs: 1,
@@ -1449,7 +1462,9 @@ export class WebAudioHost {
     this._rec = null;
     this._recEnding = rec;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => rec.done(), 2000);
+      const timer = setTimeout(() => {
+        if (rec.done) rec.done();
+      }, 2000);
       rec.done = () => {
         clearTimeout(timer);
         rec.done = null;
@@ -1534,7 +1549,7 @@ export class WebAudioHost {
   _fmtInput(bytes) {
     const { ex, job } = this._fmtJob;
     const ptr = ex.formats_job_input(job, bytes.length);
-    if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    if (!ptr) throw new Error(`File is too large (${mbText(bytes.length, 0)})`);
     _aeMem(ex, Uint8Array, ptr, bytes.length).set(bytes);
   }
 
@@ -1651,7 +1666,7 @@ export class WebAudioHost {
     this._assetPath(path);
     const { ex, job } = this._assetJob;
     const ptr = ex.assets_job_input(job, bytes.length);
-    if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    if (!ptr) throw new Error(`File is too large (${mbText(bytes.length, 0)})`);
     _aeMem(ex, Uint8Array, ptr, bytes.length).set(bytes);
     return ex.assets_add(job);
   }
@@ -1707,7 +1722,7 @@ export class WebAudioHost {
   // Bytes into the input buffer of a page-side job ({ ex, job }).
   _jobInput(j, bytes) {
     const ptr = j.ex.assets_job_input(j.job, bytes.length);
-    if (!ptr && bytes.length) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    if (!ptr && bytes.length) throw new Error(`File is too large (${mbText(bytes.length, 0)})`);
     if (bytes.length) _aeMem(j.ex, Uint8Array, ptr, bytes.length).set(bytes);
   }
 
@@ -3092,7 +3107,7 @@ export class WebAudioHost {
   // Plays mono PCM once through the Rust engine's preview voice.
   // Loads a content item's audition (a wavetable `table` or a recording `pcm` at `rate`) and plays it
   // when `play`; returns the { peak, seconds } the engine reports for it.
-  async audition({ table, pcm, rate }, play) {
+  async auditionSource({ table, pcm, rate }, play) {
     if (play) Promise.resolve(this.ensureRunning()).catch(() => {});
     const calls = [_aeCall('engine_preview_stop')];
     if (table) calls.push(_aeCall('engine_audition_wavetable', [], { put: [{ to: 'ext', data: table }] }));
@@ -3215,12 +3230,26 @@ export class WebAudioHost {
   }
 
   _patchIn(bytes) {
-    this._patches = JSON.parse(_aeText(bytes));
-    requestAnimationFrame(() => {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(_aeText(bytes));
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.error) console.error('[WebAudioHost patch parse]', err);
+      if (this._port) this._port.postMessage({ viewAck: true });
+      return;
+    }
+    if (this._patches) this._patches.push(...parsed);
+    else this._patches = parsed;
+    if (this._patchRaf) return;
+    this._patchRaf = requestAnimationFrame(() => {
+      this._patchRaf = 0;
       const list = this._patches;
       this._patches = null;
-      if (list) this._emit('patch', list);
-      if (this._port) this._port.postMessage({ viewAck: true });
+      try {
+        if (list && list.length) this._emit('patch', list);
+      } finally {
+        if (this._port) this._port.postMessage({ viewAck: true });
+      }
     });
   }
 

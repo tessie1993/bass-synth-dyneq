@@ -4,7 +4,7 @@
 // what came back in the matching library (device file store) and shows the report.
 
 import { openSheet } from './ui-shell.js';
-import { PARAM_ID, oscParam } from './web-audio.js';
+import { PARAM_ID, oscParam, mbText, secondsText } from './web-audio.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile, storeWriteBytes, storeReadBytes } from './file-store.js';
 import { storeImportedItem, appendImportList } from './ref-preset-import.js';
 import { askPersistence } from './device-store.js';
@@ -600,7 +600,7 @@ const _AI_WHERE = {
 };
 
 function _aiStat(r) {
-  const secs = (s) => `${Number(s || 0).toFixed(2)} s`;
+  const secs = (s) => secondsText(s, 2, true);
   switch (r.kind) {
     case 'error':
       return `not imported: ${r.error}`;
@@ -613,7 +613,7 @@ function _aiStat(r) {
     case 'impulse':
       return `impulse response · ${r.channels === 2 ? 'stereo' : 'mono'} · ${secs(r.seconds)}`;
     case 'instrument':
-      return `instrument · ${r.zones} zones · ${r.samples} samples · ${(Number(r.bytes || 0) / 1048576).toFixed(1)} MB`;
+      return `instrument · ${r.zones} zones · ${r.samples} samples · ${mbText(r.bytes, 1)}`;
     case 'tuning':
       return 'tuning file';
     case 'midi':

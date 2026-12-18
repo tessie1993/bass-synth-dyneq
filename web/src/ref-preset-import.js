@@ -6,6 +6,7 @@
 import { openSheet } from './ui-shell.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
 import { storeEmbeddedTable, removePresetTables, userLibrary, runAssetImport, pickFiles, ASSET_TARGET, ASSET_ACCEPT } from './asset-import.js';
+import { mbText } from './web-audio.js';
 import { askPersistence, deviceStoreKind } from './device-store.js';
 
 // Tables of older imports, by preset name, in browser storage until device-store.js moves them
@@ -328,7 +329,7 @@ export async function importRefPresetFiles(host, files, onProgress = () => {}) {
     onProgress(`Reading ${i + 1} of ${list.length}`, results);
     if (!file || !host.presetImportWants(path, file.size)) continue;
     try {
-      if (file.size > max) throw new Error(`File is too large (${Math.round(file.size / 1048576)} MB)`);
+      if (file.size > max) throw new Error(`File is too large (${mbText(file.size, 0)})`);
       host.presetImportAdd(new Uint8Array(await file.arrayBuffer()), path);
     } catch (err) {
       results.push({ name: file.name, error: String((err && err.message) || err).slice(0, 160) });

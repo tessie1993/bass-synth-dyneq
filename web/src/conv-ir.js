@@ -3,7 +3,7 @@
 // for on this thread (crates/wasm/src/conv.rs) and hands it over. What to prepare, the fallback for a missing
 // import and every number come from the Rust engine; this file reads files and moves buffers.
 
-import { rustLabels } from './web-audio.js';
+import { rustLabels, secondsText } from './web-audio.js';
 import { ASSET_ACCEPT, ASSET_TARGET, importAndReport, onAssetChange, pickFiles, readUserPcm, setAssetHandler, userLibrary } from './asset-import.js';
 
 const CI_ON = 2176;
@@ -85,7 +85,7 @@ function ciStart(host) {
   if (ciHost) return;
   ciHost = host;
   setInterval(() => {
-    if (host.getStatus().ready && host.getParam(CI_ON) >= 0.5) ciService(host);
+    if (!document.hidden && host.getStatus().ready && host.getParam(CI_ON) >= 0.5) ciService(host);
   }, CI_POLL_MS);
   // An impulse imported anywhere on the page lands in the module, which joins MAIN if it was out of the rack.
   setAssetHandler('impulse', async (entry) => {
@@ -100,8 +100,8 @@ function ciStatusText(s) {
   if (s.notice) return s.notice;
   if (s.state === 'preparing' || s.state === 'fading') return 'Loading impulse…';
   if (s.state !== 'playing' || !s.seconds) return '';
-  const len = `${Number(s.seconds).toFixed(2)} s ${s.channels === 2 ? 'stereo' : 'mono'}`;
-  return s.cut > 0 ? `${len} · cut from ${Number(s.cut).toFixed(1)} s (longest ${s.maxSeconds} s)` : len;
+  const len = `${secondsText(s.seconds, 2, true)} ${s.channels === 2 ? 'stereo' : 'mono'}`;
+  return s.cut > 0 ? `${len} · cut from ${secondsText(s.cut, 1, true)} (longest ${s.maxSeconds} s)` : len;
 }
 
 // IMPULSE: < menu > with the built-ins and the imported impulses, IMPORT, a status line. Dropping audio on it

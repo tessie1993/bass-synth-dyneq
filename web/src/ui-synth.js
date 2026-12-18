@@ -1706,9 +1706,9 @@ export function mountSynthUi(container, host) {
     viewToggle.addEventListener('click', () => {
       host.oscWtViewNext(o).then(refreshOscView, () => {});
     });
-    // Playhead and grains move without param changes: poll while the Rust engine draws this display
+    // Playhead and grains move without param changes: poll while the Rust engine draws this visible display
     setInterval(() => {
-      if (oscItems.items.length) refreshOscView();
+      if (!document.hidden && wtCanvas.offsetParent !== null && oscItems.items.length) refreshOscView();
     }, DISPLAY_POLL_MS);
     const displayPointer = (e, phase) => {
       const r = wtCanvas.getBoundingClientRect();
@@ -2994,54 +2994,82 @@ export function mountSynthUi(container, host) {
     recStatus.textContent = `${name.value} ready (${fmtTime(sec)}).`;
   }
   let recTimer = null;
-  bounceBtn.addEventListener('click', () => {
-    if (host.isRecording()) return;
-    recBtn.disabled = true;
-    bounceBtn.disabled = true;
-    recStatus.textContent = 'Bouncing the pattern in real time…';
+  let recPending = false;
+  const startRecTimer = () => {
+    clearInterval(recTimer);
     recTimer = setInterval(() => {
       recTime.textContent = fmtTime(host.getRecordingSeconds());
     }, 100);
+  };
+  const stopRecTimer = () => {
+    clearInterval(recTimer);
+    recTimer = null;
+  };
+  bounceBtn.addEventListener('click', () => {
+    if (recPending || host.isRecording()) return;
+    recPending = true;
+    recBtn.disabled = true;
+    bounceBtn.disabled = true;
+    recStatus.textContent = 'Bouncing the pattern in real time…';
+    startRecTimer();
     host
       .bounce(Number(barsSel.value), 1)
-      .then((take) => addTake('Bounce', take))
+      .then((take) => {
+        if (take) addTake('Bounce', take);
+      })
       .catch((err) => {
         recStatus.textContent = 'Could not bounce: ' + (err && err.message ? err.message : err);
       })
       .finally(() => {
-        clearInterval(recTimer);
+        recPending = false;
+        stopRecTimer();
         recBtn.disabled = false;
         bounceBtn.disabled = false;
       });
   });
   recBtn.addEventListener('click', () => {
+    if (recPending) return;
     if (host.isRecording()) {
-      clearInterval(recTimer);
+      recPending = true;
+      stopRecTimer();
       recBtn.classList.remove('is-active');
       recBtn.textContent = '● REC';
+      bounceBtn.disabled = true;
       host
         .stopRecording()
         .then((take) => {
-          addTake('Take', take);
-          if (take && take.dropped) recStatus.textContent += ` ${take.dropped} frames were lost.`;
+          if (take) {
+            addTake('Take', take);
+            if (take.dropped) recStatus.textContent += ` ${take.dropped} frames were lost.`;
+          }
         })
         .catch(() => {
           recStatus.textContent = 'Recording failed.';
+        })
+        .finally(() => {
+          recPending = false;
+          bounceBtn.disabled = false;
         });
       return;
     }
+    recPending = true;
+    recBtn.disabled = true;
+    bounceBtn.disabled = true;
     host
       .startRecording()
       .then(() => {
         recBtn.classList.add('is-active');
         recBtn.textContent = '■ STOP';
         recStatus.textContent = 'Recording the synth output…';
-        recTimer = setInterval(() => {
-          recTime.textContent = fmtTime(host.getRecordingSeconds());
-        }, 100);
+        startRecTimer();
       })
       .catch((err) => {
         recStatus.textContent = 'Could not record: ' + (err && err.message ? err.message : err);
+      })
+      .finally(() => {
+        recPending = false;
+        recBtn.disabled = false;
+        bounceBtn.disabled = host.isRecording();
       });
   });
   midiBtn.addEventListener('click', () => {

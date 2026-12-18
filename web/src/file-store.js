@@ -87,7 +87,12 @@ function _dsMemory() {
   return {
     kind: 'memory',
     async write(name, data) {
-      m.set(name, data instanceof Blob ? await data.arrayBuffer() : data.buffer ? data.buffer.slice(0) : new TextEncoder().encode(String(data)).buffer);
+      let buf;
+      if (data instanceof Blob) buf = await data.arrayBuffer();
+      else if (ArrayBuffer.isView(data)) buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+      else if (data instanceof ArrayBuffer) buf = data.slice(0);
+      else buf = new TextEncoder().encode(String(data)).buffer;
+      m.set(name, buf);
     },
     async read(name) {
       return m.has(name) ? m.get(name) : null;
@@ -126,12 +131,17 @@ export async function storeWritePcm(name, chans, rate) {
 
 export async function storeReadPcm(name) {
   const buf = await (await _dsBackend()).read(name);
-  if (!buf || buf.byteLength < 12) return null;
-  const head = new Float32Array(buf, 0, 3);
+  const headFloats = 3;
+  const bpe = Float32Array.BYTES_PER_ELEMENT;
+  const headBytes = headFloats * bpe;
+  if (!buf || buf.byteLength < headBytes) return null;
+  const head = new Float32Array(buf, 0, headFloats);
   const n = head[0] | 0;
   const frames = head[2] | 0;
+  const frameBytes = frames * bpe;
+  if (n < 0 || frames < 0 || headBytes + n * frameBytes > buf.byteLength) return null;
   const chans = [];
-  for (let c = 0; c < n; c++) chans.push(new Float32Array(buf, 12 + c * frames * 4, frames));
+  for (let c = 0; c < n; c++) chans.push(new Float32Array(buf, headBytes + c * frameBytes, frames));
   return { chans, rate: head[1] };
 }
 

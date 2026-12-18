@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, TELE, NAV, NAV_PAGES, NAV_PAGE_SCREENS, NAV_SCREENS, NAV_GROUPS, NAV_GROUP_LABELS, VIEW_MODES, VIEW_MODE_LABELS, VIEW_MODE_SHORT, navGroupOf, navPress, meterCellCount, meterCells } from './web-audio.js';
+import { PARAM_ID, TELE, NAV, NAV_PAGES, NAV_PAGE_SCREENS, NAV_SCREENS, NAV_GROUPS, NAV_GROUP_LABELS, VIEW_MODES, VIEW_MODE_LABELS, VIEW_MODE_SHORT, navGroupOf, navPress, meterCellCount, meterCells, bpmText } from './web-audio.js';
 import { WebAudioHost, VIEW_WATCH } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -552,11 +552,13 @@ function bootstrapBassSynthApp() {
 
   // A storage notice holds the badge for a while; its whole text is the badge's tooltip.
   let noticeUntil = 0;
+  let noticeTimer = 0;
   onStoreNotice((n) => {
     noticeUntil = Date.now() + 12000;
     statusPill.textContent = n.text.slice(0, 64);
     statusPill.title = n.detail || n.text;
-    setTimeout(() => syncHeaderStatus(), 12100);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => syncHeaderStatus(), 12100);
   });
 
   function syncHeaderStatus(status) {
@@ -587,7 +589,7 @@ function bootstrapBassSynthApp() {
     hdrPlay.setAttribute('aria-label', playingNow ? 'Stop' : 'Play');
     hdrPlay.classList.toggle('is-active', playingNow);
     const bv = host.getParam(PARAM_ID.BPM);
-    hdrBpm.textContent = deskBpm.textContent = String(Number.isInteger(bv) ? bv : Math.round(bv * 10) / 10);
+    hdrBpm.textContent = deskBpm.textContent = st.ready ? bpmText(bv) : '';
     if (!st.running) {
       audioBtn.textContent = '▶ START';
     } else {

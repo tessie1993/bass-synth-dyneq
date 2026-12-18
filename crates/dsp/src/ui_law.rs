@@ -500,6 +500,60 @@ pub fn meter_cells(l: f32, r: f32) -> u32 {
     (peak.min(1.0) * METER_CELLS as f32).round() as u32
 }
 
+/// Human-readable decimal byte size ("1.2 GB" or "5 MB") for storage quota readouts.
+pub fn bytes_text(bytes: f64, out: &mut String) {
+    use std::fmt::Write;
+    let b = if bytes.is_finite() && bytes > 0.0 { bytes } else { 0.0 };
+    if b >= 1e9 {
+        fixed(b / 1e9, 1, out);
+        out.push_str(" GB");
+    } else {
+        let _ = write!(out, "{} MB", (b / 1e6).round() as u64);
+    }
+}
+
+/// Binary megabyte readout (1 MiB = 1048576 bytes) with 0 or 1 decimal place.
+pub fn mb_text(bytes: f64, digits: u32, out: &mut String) {
+    let b = if bytes.is_finite() && bytes > 0.0 { bytes } else { 0.0 };
+    let d = digits.min(2) as usize;
+    fixed(b / 1_048_576.0, d, out);
+    out.push_str(" MB");
+}
+
+/// Duration readout in seconds ("1.23 s" or "1.2s") with up to 2 decimal places.
+pub fn seconds_text(seconds: f64, digits: u32, space: bool, out: &mut String) {
+    let s = if seconds.is_finite() && seconds > 0.0 {
+        seconds
+    } else {
+        0.0
+    };
+    fixed(s, digits.min(2) as usize, out);
+    if space {
+        out.push(' ');
+    }
+    out.push('s');
+}
+
+/// Header BPM readout: integer when whole, otherwise rounded to 1 decimal place.
+pub fn bpm_text(bpm: f64, out: &mut String) {
+    use std::fmt::Write;
+    if !bpm.is_finite() {
+        out.push_str("--");
+        return;
+    }
+    let tenths = (bpm * 10.0).round() as i64;
+    if tenths % 10 == 0 {
+        let _ = write!(out, "{}", tenths / 10);
+    } else {
+        fixed(tenths as f64 / 10.0, 1, out);
+    }
+}
+
+/// Pack id that holds content-pack item `id`.
+pub fn pack_id_of_item(item_id: u32) -> u32 {
+    item_id / 1000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,5 +829,51 @@ mod tests {
         assert_eq!(start_action(false, true), StartAction::AudioOnly);
         assert_eq!(start_action(true, false), StartAction::Play);
         assert_eq!(start_action(true, true), StartAction::Stop);
+    }
+
+    #[test]
+    fn shell_readout_helpers_format_sizes_durations_bpm_and_packs() {
+        let mut s = String::new();
+        bytes_text(0.0, &mut s);
+        assert_eq!(s, "0 MB");
+        s.clear();
+        bytes_text(5_200_000.0, &mut s);
+        assert_eq!(s, "5 MB");
+        s.clear();
+        bytes_text(1_250_000_000.0, &mut s);
+        assert_eq!(s, "1.3 GB");
+        s.clear();
+        bytes_text(f64::NAN, &mut s);
+        assert_eq!(s, "0 MB");
+
+        s.clear();
+        mb_text(1_572_864.0, 1, &mut s);
+        assert_eq!(s, "1.5 MB");
+        s.clear();
+        mb_text(3_145_728.0, 0, &mut s);
+        assert_eq!(s, "3 MB");
+
+        s.clear();
+        seconds_text(1.234, 2, true, &mut s);
+        assert_eq!(s, "1.23 s");
+        s.clear();
+        seconds_text(4.56, 1, false, &mut s);
+        assert_eq!(s, "4.6s");
+        s.clear();
+        seconds_text(-2.0, 2, true, &mut s);
+        assert_eq!(s, "0.00 s");
+
+        s.clear();
+        bpm_text(120.0, &mut s);
+        assert_eq!(s, "120");
+        s.clear();
+        bpm_text(128.46, &mut s);
+        assert_eq!(s, "128.5");
+        s.clear();
+        bpm_text(f64::NAN, &mut s);
+        assert_eq!(s, "--");
+
+        assert_eq!(pack_id_of_item(12034), 12);
+        assert_eq!(pack_id_of_item(999), 0);
     }
 }

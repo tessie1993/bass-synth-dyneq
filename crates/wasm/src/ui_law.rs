@@ -99,6 +99,44 @@ pub extern "C" fn ui_meter_cell_count() -> u32 {
     ui_law::METER_CELLS
 }
 
+/// Decimal storage size ("1.2 GB" / "5 MB") into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn ui_bytes_text(bytes: f64) -> usize {
+    let mut s = String::new();
+    ui_law::bytes_text(bytes, &mut s);
+    put(&s)
+}
+
+/// Binary megabyte size ("2.5 MB" / "3 MB") into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn ui_mb_text(bytes: f64, digits: u32) -> usize {
+    let mut s = String::new();
+    ui_law::mb_text(bytes, digits, &mut s);
+    put(&s)
+}
+
+/// Duration in seconds ("1.23 s" or "1.2s") into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn ui_seconds_text(seconds: f64, digits: u32, space: u32) -> usize {
+    let mut s = String::new();
+    ui_law::seconds_text(seconds, digits, space != 0, &mut s);
+    put(&s)
+}
+
+/// Header BPM label ("120" or "120.5") into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn ui_bpm_text(bpm: f64) -> usize {
+    let mut s = String::new();
+    ui_law::bpm_text(bpm, &mut s);
+    put(&s)
+}
+
+/// Pack id owning content-pack item `item_id`.
+#[no_mangle]
+pub extern "C" fn ui_pack_id_of_item(item_id: u32) -> u32 {
+    ui_law::pack_id_of_item(item_id)
+}
+
 /// Name of matrix destination `id` into the UI text buffer; returns the byte length.
 #[no_mangle]
 pub extern "C" fn param_dest_name(id: u32) -> usize {
@@ -224,6 +262,14 @@ mod tests {
         assert_eq!(ui_start_action(1, 1), 2);
         assert_eq!(ui_meter_cell_count(), 100);
         assert_eq!(ui_meter_cells(-0.42, 0.2), 42);
+        assert_eq!(text(ui_bytes_text(1_200_000_000.0)), "1.2 GB");
+        assert_eq!(text(ui_bytes_text(5_000_000.0)), "5 MB");
+        assert_eq!(text(ui_mb_text(2_621_440.0, 1)), "2.5 MB");
+        assert_eq!(text(ui_seconds_text(1.5, 2, 1)), "1.50 s");
+        assert_eq!(text(ui_seconds_text(1.5, 1, 0)), "1.5s");
+        assert_eq!(text(ui_bpm_text(120.0)), "120");
+        assert_eq!(text(ui_bpm_text(127.5)), "127.5");
+        assert_eq!(ui_pack_id_of_item(4007), 4);
     }
 
     #[test]
