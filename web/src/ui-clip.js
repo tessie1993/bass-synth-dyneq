@@ -1279,13 +1279,19 @@ export function mountClipUi(ctx) {
   });
 
   // Paints a slot's thumbnail; returns its note count
+  const slotColorCache = new WeakMap();
   function drawSlotPreview(cv, slot) {
     const n = sq('roll_preview', slot, cv.width, cv.height);
     const c = cv.getContext('2d');
     if (!c) return n;
     c.clearRect(0, 0, cv.width, cv.height);
     const bars = host.seqNumsOut(3 * n);
-    c.fillStyle = getComputedStyle(cv).color;
+    let col = slotColorCache.get(cv);
+    if (!col) {
+      col = getComputedStyle(cv).color;
+      slotColorCache.set(cv, col);
+    }
+    c.fillStyle = col;
     for (let o = 0; o < bars.length; o += 3) c.fillRect(bars[o], bars[o + 1], bars[o + 2], 3);
     return n;
   }

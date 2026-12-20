@@ -700,7 +700,7 @@
 }
 @media (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
   .app-nav .hdr-quick-play, .app-nav .hdr-quick-bpm { display: none; }
-  .app-nav .hdr-quick { width: 260px; }
+  .app-nav .hdr-quick { width: 320px; }
   .app-shell { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
   .keyboard-dock { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
 }

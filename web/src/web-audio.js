@@ -411,6 +411,7 @@ const _aeBytes = (text) => new TextEncoder().encode(String(text || ''));
 
 // mod_knob_state records (crates/wasm/src/mod_assign.rs): dest, slot, depth, lo, hi, other lo, other hi, flags, others
 const _AE_NO_STATES = Object.freeze([]);
+const _AE_EMPTY_F32 = new Float32Array(0);
 function _aeKnobStates(buf, stride) {
   const out = [];
   for (let i = 0; i + stride <= buf.length; i += stride) {
@@ -584,6 +585,8 @@ export class WebAudioHost {
     }
     installRustTables(this._ex);
     this._telemetry = new Float32Array(TELE.len);
+    this._emptyCurve = new Float32Array(_AE_SIZE.CURVE_BINS);
+    this._emptyPreview = new Float32Array(_AE_SIZE.WT_PREVIEW);
     this._bandCurves = Array.from({ length: _AE_SIZE.EQ_BANDS }, () => new Float32Array(_AE_SIZE.CURVE_BINS));
     this._rsCurve = new Float32Array(2 * _AE_SIZE.CURVE_BINS);
     await this._startWorklet();
@@ -632,8 +635,22 @@ export class WebAudioHost {
       processorOptions: { wasmBytes: this._wasmBytes, eqBands: _AE_SIZE.EQ_BANDS, curveBins: _AE_SIZE.CURVE_BINS },
     });
     await new Promise((resolve, reject) => {
-      const fail = (why) => reject(new Error(`AudioWorklet failed to start: ${why}`));
+      let settled = false;
+      const fail = (why) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`AudioWorklet failed to start: ${why}`));
+      };
       const timer = setTimeout(() => fail('the audio worklet never reported ready'), 10000);
+      node.onprocessorerror = () => {
+        const err = new Error('AudioWorklet processor error');
+        this._wasmError = err.message;
+        this._asks.forEach((ask) => ask.reject(err));
+        this._asks.clear();
+        this._emit('status', this.getStatus());
+        fail(err.message);
+      };
       node.port.onmessage = (ev) => {
         const msg = ev.data;
         if (!msg) return;
@@ -641,10 +658,11 @@ export class WebAudioHost {
         else if (msg.type === 'capture') this._captureBlock(msg);
         else if (msg.id) this._onReply(msg);
         else if (msg.type === 'ready') {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
           resolve();
         } else if (msg.type === 'error') {
-          clearTimeout(timer);
           fail(String(msg.message || 'the audio worklet failed to load'));
         }
       };
@@ -711,7 +729,7 @@ export class WebAudioHost {
   // Posts extern calls, run back to back. ask: resolves with their results, after the page model has the
   // Rust engine's state from after the calls. quiet: the calls change no Rust state the page shows. bulk: the
   // change is announced as one 'refresh' instead of a 'param' per id (presets, history, patch loads).
-  _call(calls, { ask = false, quiet = false, bulk = false, flush = false } = {}) {
+  _call(calls, { ask = false, quiet = false, bulk = false, flush = false, transfer = null } = {}) {
     if (!this._port) return ask ? Promise.reject(new Error('Audio is not ready')) : undefined;
     const msg = { calls };
     if (flush) msg.flush = true;
@@ -723,13 +741,15 @@ export class WebAudioHost {
     // A suspended context runs no audio blocks, so nothing would post the next tick
     msg.tick = bulk || (ask && !quiet) || this._ctx.state !== 'running';
     if (!ask) {
-      this._port.postMessage(msg);
+      if (transfer) this._port.postMessage(msg, transfer);
+      else this._port.postMessage(msg);
       return undefined;
     }
     msg.id = ++this._askId;
     return new Promise((resolve, reject) => {
       this._asks.set(msg.id, { resolve, reject });
-      this._port.postMessage(msg);
+      if (transfer) this._port.postMessage(msg, transfer);
+      else this._port.postMessage(msg);
     });
   }
 
@@ -751,13 +771,14 @@ export class WebAudioHost {
     if (msg.patch) this._patchIn(msg.patch);
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
-    this._emit('tick');
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
     this._lfoTraces = msg.lfoTraces;
     const was = this._snap;
     this._snap = msg.snap;
+    // Emit 'tick' only after curves, modView, lfoTraces and snap are updated so listeners never read stale state
+    this._emit('tick');
     const head = (k) => (was.length ? was[k] : -1);
     const moved = (k) => head(k) !== this._snap[k];
     const ids = Array.from(msg.changed);
@@ -1161,7 +1182,7 @@ export class WebAudioHost {
 
   // [value, knob position] per CURVE_FIELD of a matrix row curve.
   curveFields(target) {
-    return this._buf('engine_curve_fields', [target], { out: 'ext' }, new Float32Array(0));
+    return this._buf('engine_curve_fields', [target], { out: 'ext' }, _AE_EMPTY_F32);
   }
 
   curveFieldText(target, field) {
@@ -1324,7 +1345,7 @@ export class WebAudioHost {
 
   // A read-only matrix export that leaves `count * stride` floats in the ext PCM buffer.
   matrixRead(fn, args = [], stride = 1) {
-    return this._buf(fn, args, { out: 'ext', mul: stride }, new Float32Array(0));
+    return this._buf(fn, args, { out: 'ext', mul: stride }, _AE_EMPTY_F32);
   }
 
   // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the Rust engine's last tick.
@@ -1816,7 +1837,7 @@ export class WebAudioHost {
   // when its answer changes.
   oscPanelStates(osc, mode) {
     const args = [osc >>> 0, mode >>> 0, this._ex.osc_pane_open(osc >>> 0)];
-    return this._buf('engine_osc_panel_states', args, { out: 'ext' }, new Float32Array(0));
+    return this._buf('engine_osc_panel_states', args, { out: 'ext' }, _AE_EMPTY_F32);
   }
 
   // Opens or closes the pane of oscillator `osc` (the multisample envelope); true when open.
@@ -1948,7 +1969,7 @@ export class WebAudioHost {
     if (!staged[0]) return false;
     for (let at = 0; at < blob.length; at += chunk) {
       const data = blob.slice(at, Math.min(blob.length, at + chunk));
-      this._call([_aeCall('engine_conv_stage_write', [at, data.length], { put: [{ to: 'pcm', data }] })], { quiet: true });
+      this._call([_aeCall('engine_conv_stage_write', [at, data.length], { put: [{ to: 'pcm', data }] })], { quiet: true, transfer: [data.buffer] });
     }
     const r = await this._call(
       [
@@ -2056,7 +2077,7 @@ export class WebAudioHost {
   }
 
   getBandCurve(bandIdx) {
-    return this._bandCurves[Number(bandIdx) | 0] || new Float32Array(_AE_SIZE.CURVE_BINS);
+    return this._bandCurves[Number(bandIdx) | 0] || this._emptyCurve || _AE_EMPTY_F32;
   }
 
   /** Right / side summary EQ curves: the static dB bins, then as many live dB bins. */
@@ -2065,7 +2086,7 @@ export class WebAudioHost {
   }
 
   getScCurve(module) {
-    return this._buf('engine_sc_curve_ptr', [Number(module) >>> 0], { out: 'ptr', len: _AE_SIZE.CURVE_BINS }, new Float32Array(_AE_SIZE.CURVE_BINS));
+    return this._buf('engine_sc_curve_ptr', [Number(module) >>> 0], { out: 'ptr', len: _AE_SIZE.CURVE_BINS }, this._emptyCurve || _AE_EMPTY_F32);
   }
 
   // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from the Rust engine.
@@ -2110,7 +2131,7 @@ export class WebAudioHost {
 
   // The cycle oscillator `osc` plays through its warps, computed by the Rust engine, for the 2D view.
   getOscCycle(osc) {
-    return this._buf('engine_osc_cycle_ptr', [osc >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
+    return this._buf('engine_osc_cycle_ptr', [osc >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, this._emptyPreview || _AE_EMPTY_F32);
   }
 
   // Point of that cycle where a note starts.
@@ -2136,7 +2157,7 @@ export class WebAudioHost {
   }
 
   getWavetablePreview(bank, frame) {
-    return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
+    return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, this._emptyPreview || _AE_EMPTY_F32);
   }
 
   // Magnitude response (dB) of filter 0/1 from the Rust engine: log-spaced bins 20 Hz..20 kHz for the left channel,
@@ -3212,7 +3233,7 @@ export class WebAudioHost {
     const a = args.map(Number);
     if (kind === 'fed') return this._num('engine_pages_filter_fed', a, 0) === 1;
     if (kind === 'filter') return this._buf('engine_pages_filter_view', a, { out: 'ext' }, null);
-    if (kind === 'graph') return this._buf('engine_pages_out_graph', a, { out: 'ext' }, new Float32Array(0));
+    if (kind === 'graph') return this._buf('engine_pages_out_graph', a, { out: 'ext' }, _AE_EMPTY_F32);
     return this._read(`pagesCurve:${a}`, [_aeCall('engine_pages_curve_view', a, { out: 'text' })], (r) => JSON.parse(_aeText(r[0].data)), null);
   }
 

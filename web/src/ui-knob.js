@@ -124,6 +124,8 @@ export function createKnob(container, opts) {
     el.style.display = d ? '' : 'none';
   };
   // The live dot moves every frame: on a canvas, so the page is not repainted for it
+  let modDotCtx = null;
+  let modDotColor = '';
   const drawDot = (d) => {
     if (!modDot) {
       if (!d) return;
@@ -131,14 +133,16 @@ export function createKnob(container, opts) {
       modDot.className = 'knob-mod-dot';
       modDot.width = modDot.height = rustKnob('dot_canvas');
       dialWrap.appendChild(modDot);
+      modDotCtx = modDot.getContext('2d');
+      modDotColor = getComputedStyle(modDot).color;
     }
-    const ctx = modDot.getContext('2d');
-    ctx.clearRect(0, 0, modDot.width, modDot.height);
+    if (!modDotCtx) return;
+    modDotCtx.clearRect(0, 0, modDot.width, modDot.height);
     if (!d) return;
-    ctx.fillStyle = getComputedStyle(modDot).color;
-    ctx.beginPath();
-    ctx.arc(d[0], d[1], d[2], 0, Math.PI * 2);
-    ctx.fill();
+    modDotCtx.fillStyle = modDotColor;
+    modDotCtx.beginPath();
+    modDotCtx.arc(d[0], d[1], d[2], 0, Math.PI * 2);
+    modDotCtx.fill();
   };
   // Modulation moves only the rings and the dot: redrawing the readout too re-inserts its text node every frame,
   // which re-runs the rack's :has() rules over the whole page
