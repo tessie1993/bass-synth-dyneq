@@ -342,6 +342,7 @@ input {
   border: 1px solid var(--border-bevel);
   border-radius: 3px;
   overflow: hidden;
+  contain: strict;
 }
 
 /* the gradient stays put; a canvas covers its unlit cells, so the level moves without a page repaint */
@@ -1890,7 +1891,7 @@ input {
   .brand-badge .kb-oct-badge { font-size: 8px; padding: 1px 4px; }
   .synth-mod-row .s2-panel-head { min-height: 26px; padding: 2px 6px; }
   .synth-mod-row .s2-env-canvas, .synth-mod-row .s2-lfo-canvas { height: 70px; }
-  .synth-mod-row .s2-macro-grid { grid-template-columns: repeat(4, 1fr); gap: 2px 2px; padding: 4px; }
+  .synth-mod-row .s2-macro-grid { grid-template-columns: repeat(4, 1fr); gap: 6px 2px; padding: 6px 4px 4px; }
   .synth-mod-row .s2-knob-row { padding: 2px 6px; }
   .s2-lfo-tabs { flex-wrap: nowrap; }
   .s2-lfo-tabs .s2-flt-tab { flex: 1 1 0; min-height: 22px; font-size: 9px; }
@@ -3127,6 +3128,7 @@ button.pg-strip-head { cursor: pointer; }
     padding: 1px 6px;
   }
   .pg-mtx-head { min-height: 22px; align-items: center; background: transparent; color: var(--ng-ink-3); border-bottom: 1px solid var(--glass-border); font-size: 9px; font-weight: 800; letter-spacing: 0.06em; text-align: center; }
+  .pg-mtx-head > .pg-mtx-h { grid-area: auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pg-mtx-row > .pg-mtx-c { grid-area: auto; display: flex !important; }
   .pg-mtx-row > .pg-mtx-c-more { display: none !important; }
   .pg-mtx-c-outp::before { content: none; }
@@ -3438,7 +3440,7 @@ body.s2-dragging-mod, body.s2-dragging-mod * { -webkit-user-select: none; user-s
 .knob-mod-ring-other { stroke: var(--mod-off); stroke-width: 1.5; filter: none; opacity: 0.75; }
 .knob-widget.is-mod-off .knob-mod-ring:not(.knob-mod-ring-other) { stroke: var(--mod-off); filter: none; }
 .knob-widget.is-mod-neg .knob-mod-ring:not(.knob-mod-ring-other) { stroke-dasharray: 3 2; }
-.knob-mod-dot { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--text-primary); }
+.knob-mod-dot { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--text-primary); contain: strict; }
 
 /* Depth handle at the top left of a modulated knob; 44 px to a finger */
 .knob-widget.has-mod-handle { position: relative; }
@@ -4055,15 +4057,23 @@ body.mod-assigning .knob-widget.is-armed-linked { outline-style: double; outline
   /* slot rail: one scrolling row, the cut edge shows there is more */
   .sq-slots { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
   .sq-slot { min-height: 52px; }
-  /* toolbar under the roll: tools and history; grid and size; the zoom row; panels; or the selection bar.
+  /* toolbar under the roll: tools and history; full-width scrolling grid/transport and zoom rows; panels; or the selection bar.
      dense: history comes after the grid in the DOM but fills the first row */
-  .sq-toolbar { grid-template-columns: repeat(10, minmax(0, 1fr)); grid-auto-flow: row dense; padding-right: 64px; }
-  body.mod-tray-open .sq-toolbar { padding-right: 4px; }
-  .sq-tools, .sq-tb-grid { grid-column: span 6; }
-  .sq-tb-hist, .sq-tb-size, .sq-tb-panels { grid-column: span 4; }
-  .sq-tb-view { grid-column: 1 / -1; }
-  .sq-tb-view .sq-zoom { min-width: 0; padding-left: 0 !important; padding-right: 0 !important; letter-spacing: 0; font-size: 0.92em; }
-  .sq-roll-wrap[data-sel="1"] .sq-tb-grid, .sq-roll-wrap[data-sel="1"] .sq-tb-view, .sq-roll-wrap[data-sel="1"] .sq-tb-panels, .sq-roll-wrap[data-sel="1"] .sq-tb-size { display: none; }
+  .sq-toolbar { grid-template-columns: repeat(10, minmax(0, 1fr)); grid-auto-flow: row dense; padding-right: 4px; }
+  .sq-tools { grid-column: span 6; }
+  .sq-tb-hist { grid-column: span 4; }
+  .sq-tb-size { grid-column: span 3; }
+  .sq-tb-panels { grid-column: span 7; }
+  .sq-tb-grid, .sq-tb-rec, .sq-tb-view {
+    grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 4px;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain;
+  }
+  .sq-tb-grid::-webkit-scrollbar, .sq-tb-rec::-webkit-scrollbar, .sq-tb-view::-webkit-scrollbar { display: none; }
+  .sq-tb-grid > *, .sq-tb-rec > *, .sq-tb-view > * { flex: 0 0 auto; min-width: 44px; white-space: nowrap; }
+  .sq-tb-grid > .s2-toggle, .sq-tb-rec > .s2-toggle, .sq-tb-view .sq-zoom { padding-left: 9px !important; padding-right: 9px !important; }
+  .sq-tb-grid .sq-grid-sel { flex: 0 0 auto; min-width: 74px; }
+  .sq-tb-view .sq-zoom { letter-spacing: 0.02em; font-size: 0.92em; }
+  .sq-roll-wrap[data-sel="1"] .sq-tb-grid, .sq-roll-wrap[data-sel="1"] .sq-tb-rec, .sq-roll-wrap[data-sel="1"] .sq-tb-view, .sq-roll-wrap[data-sel="1"] .sq-tb-panels, .sq-roll-wrap[data-sel="1"] .sq-tb-size { display: none; }
   .sq-toolbar .sq-tb-sel {
     grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; overscroll-behavior-x: contain;
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
@@ -4412,6 +4422,18 @@ body {
   box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(196, 186, 246, 0.07), 0 1px 0 1px rgba(255, 255, 255, 0.05);
 }
 
+.app-shell .s2-env-canvas,
+.app-shell .s2-lfo-canvas,
+.app-shell .s2-flt-canvas,
+.app-shell canvas.s2-fxr-disp {
+  contain: layout style paint;
+}
+
+.app-shell .s2-wt-well,
+.app-shell .meq-canvas-wrap {
+  contain: layout style;
+}
+
 .app-shell .master-meter-mask {
   color: var(--plot-well);
 }
@@ -4754,7 +4776,9 @@ body {
   .app-shell { grid-template-columns: max-content minmax(0, 1fr) auto auto; }
   .brand-badge { padding: 6px 10px; overflow: visible; }
   .brand-badge > .kb-oct-badge, .brand-badge > .build-stamp { display: none; }
-  .app-nav { min-width: 0; }
+  .app-nav { min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .app-nav::-webkit-scrollbar { display: none; }
+  .preset-bar { position: relative; z-index: 1; }
 }
 @media (min-width: 1100px) and (max-width: 1199.98px) {
   .brand-title { display: none; }
@@ -4773,6 +4797,12 @@ body {
 @media (min-width: 1200px) and (max-width: 1599.98px) {
   .brand-title { font-size: 0; letter-spacing: 0; }
   .brand-title::before { content: attr(data-short); font-size: 13px; letter-spacing: 0.14em; }
+}
+@media (min-width: 1300px) and (max-width: 1599.98px) {
+  .app-nav .synth-subtab-btn { padding: 0 7px; font-size: 10.5px; letter-spacing: 0.04em; }
+  .preset-bar { gap: 4px; padding: 4px 6px; }
+  .preset-bar .preset-name { width: 160px; }
+  .header-actions { gap: 5px; padding-right: 8px; }
 }
 @media (min-width: 1800px) {
   .brand-badge > .kb-oct-badge, .brand-badge > .build-stamp { display: block; }
@@ -4801,4 +4831,24 @@ body {
 @media (min-width: 2200px) {
   .main-workspace.is-split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: stretch; gap: 4px; overflow: hidden; }
   .main-workspace.is-split > #eq-pane { height: 100%; overflow: auto; margin-top: 0; }
+}
+
+/* Usability: responsive tap feedback, crisp keyboard focus rings, and readable laptop OSC/SUB headers */
+.app-shell :is(button, select, .mode-tab, .synth-subtab-btn, .nav-group-btn) {
+  touch-action: manipulation;
+}
+.app-shell :is(button, select, summary, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--s2-cyan-bright, var(--ng-gold-glint));
+  outline-offset: 2px;
+}
+.app-shell .synth-subtab-btn:focus-visible,
+.app-shell .nav-group-btn:focus-visible {
+  outline-offset: -2px;
+}
+@media (min-width: 1100px) and (max-width: 1399.98px) {
+  .s2-osc-panel .s2-panel-head { gap: 3px; padding: 3px 4px; }
+  .s2-osc-panel .s2-panel-head .s2-select { font-size: 9.5px; padding: 0 2px; }
+  .s2-sub-panel .s2-select { font-size: 9.5px; padding: 0 2px; }
+  .s2-filter-panel .s2-select,
+  .s2-filter-panel .s2-flt-preset-btn { font-size: 9.5px; padding: 0 3px; }
 }

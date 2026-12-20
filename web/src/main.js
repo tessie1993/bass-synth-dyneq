@@ -861,6 +861,8 @@ function bootstrapBassSynthApp() {
       synthUi.onViewChange(currentView);
 
       meterMask.width = meterCellCount();
+      const meterCtx = meterMask.getContext('2d');
+      const meterMaskColor = getComputedStyle(meterMask).color;
       let meterLevel = -1;
       // A frame is drawn when a telemetry message arrived: with nothing new the page asks for no frames at all
       const renderLoop = () => {
@@ -870,14 +872,13 @@ function bootstrapBassSynthApp() {
         if (synthUi && currentView !== 'eq') synthUi.renderFrame(telemetry);
         if (eqUi && currentView !== 'synth') eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
-        if (telemetry && telemetry.length > TELE.meterOutR) {
+        if (meterCtx && telemetry && telemetry.length > TELE.meterOutR) {
           const level = meterCells(telemetry[TELE.meterOutL], telemetry[TELE.meterOutR]);
           if (level !== meterLevel) {
             meterLevel = level;
-            const ctx = meterMask.getContext('2d');
-            ctx.clearRect(0, 0, meterMask.width, 1);
-            ctx.fillStyle = getComputedStyle(meterMask).color;
-            ctx.fillRect(level, 0, meterMask.width, 1);
+            meterCtx.clearRect(0, 0, meterMask.width, 1);
+            meterCtx.fillStyle = meterMaskColor;
+            meterCtx.fillRect(level, 0, meterMask.width, 1);
             meterFill.hidden = false;
           }
         }
@@ -889,7 +890,11 @@ function bootstrapBassSynthApp() {
       rafId = 0;
       host.on('tick', frameSoon);
       // The header meter is on screen while the page is: its level drives the frames while sound plays
-      const watchMeter = () => host.watchView('outMeter', VIEW_WATCH.TELEMETRY, TELE.meterOutL, !document.hidden);
+      const watchMeter = () => {
+        const visible = !document.hidden;
+        host.watchView('outMeter', VIEW_WATCH.TELEMETRY, TELE.meterOutL, visible);
+        if (visible) frameSoon();
+      };
       document.addEventListener('visibilitychange', watchMeter);
       watchMeter();
       frameSoon();
