@@ -739,7 +739,7 @@ export class WebAudioHost {
       if (bulk) this._bulkSeq = msg.seq;
     }
     // A suspended context runs no audio blocks, so nothing would post the next tick
-    msg.tick = bulk || (ask && !quiet) || this._ctx.state !== 'running';
+    msg.tick = bulk || this._ctx.state !== 'running';
     if (!ask) {
       if (transfer) this._port.postMessage(msg, transfer);
       else this._port.postMessage(msg);
@@ -806,10 +806,10 @@ export class WebAudioHost {
     });
   }
 
-  // Reads asked for in the same turn travel as one message; resolves with this read's own results.
+  // Reads asked for in the same frame travel as one message; resolves with this read's own results.
   _ask(calls) {
     if (!this._askQueue.length) {
-      queueMicrotask(() => {
+      const flush = () => {
         const jobs = this._askQueue;
         this._askQueue = [];
         this._call(jobs.flatMap((j) => j.calls), { ask: true, quiet: true }).then(
@@ -822,7 +822,9 @@ export class WebAudioHost {
           },
           (err) => jobs.forEach((j) => j.reject(err)),
         );
-      });
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
+      else queueMicrotask(flush);
     }
     return new Promise((resolve, reject) => this._askQueue.push({ calls, resolve, reject }));
   }
@@ -847,8 +849,9 @@ export class WebAudioHost {
             e.raw = raw;
             e.value = decode(raw);
             this._viewSoon();
+          } else if (rev !== this._rev && this._cache.get(key) === e) {
+            this._viewSoon();
           }
-          if (rev !== this._rev && this._cache.get(key) === e) this._read(key, calls, decode, fallback);
         },
         () => {
           e.busy = false;
@@ -3232,7 +3235,15 @@ export class WebAudioHost {
   pageView(kind, ...args) {
     const a = args.map(Number);
     if (kind === 'fed') return this._num('engine_pages_filter_fed', a, 0) === 1;
-    if (kind === 'filter') return this._buf('engine_pages_filter_view', a, { out: 'ext' }, null);
+    if (kind === 'filter') {
+      const ex = this._ex;
+      if (!ex || !this._snap.length || !ex.ui_filter_view) return null;
+      const f = a[0] >>> 0;
+      const vals = Array.from({ length: 10 }, (_, k) => this.getParam(ex.pages_filter_param(f, k)));
+      const fed = a[4] ? (this.pageView('fed', f) ? 1 : 0) : 1;
+      const n = ex.ui_filter_view(f, ...vals, this._sampleRate, fed, a[1], a[2], a[3], a[4], a[5]);
+      return _aeMem(ex, Float32Array, ex.ui_filter_view_ptr(), n).slice();
+    }
     if (kind === 'graph') return this._buf('engine_pages_out_graph', a, { out: 'ext' }, _AE_EMPTY_F32);
     return this._read(`pagesCurve:${a}`, [_aeCall('engine_pages_curve_view', a, { out: 'text' })], (r) => JSON.parse(_aeText(r[0].data)), null);
   }

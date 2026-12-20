@@ -1429,13 +1429,15 @@ pub fn table_from_recording(mono: &[f32]) -> Vec<f32> {
 pub fn cycle_levels(cycle: &[f32], out: &mut [f32]) {
     let n = cycle.len().max(1) as f64;
     for (h, o) in out.iter_mut().enumerate() {
-        let w = std::f64::consts::TAU * (h + 1) as f64 / n;
-        let (mut re, mut im) = (0.0_f64, 0.0_f64);
-        for (i, &v) in cycle.iter().enumerate() {
-            re += v as f64 * (w * i as f64).cos();
-            im += v as f64 * (w * i as f64).sin();
+        let coeff = 2.0 * (std::f64::consts::TAU * (h + 1) as f64 / n).cos();
+        let (mut s1, mut s2) = (0.0_f64, 0.0_f64);
+        for &v in cycle {
+            let s0 = v as f64 + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
         }
-        *o = re.hypot(im) as f32;
+        let pw = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
+        *o = pw.sqrt() as f32;
     }
     let top = out.iter().fold(0.0_f32, |m, &v| m.max(v));
     let g = if top > 1e-9 { 1.0 / top } else { 0.0 };

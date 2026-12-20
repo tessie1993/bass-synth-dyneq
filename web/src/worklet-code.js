@@ -142,7 +142,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       this._tick(true, patch);
     }
     if (msg.id) this.port.postMessage({ id: msg.id, results, error });
-    if (this.ptr && !msg.tick) this._view();
   }
 
   _view() {
@@ -218,10 +217,8 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (this.capturing) this._postCapture(false);
     while (ex.engine_param_notice(this.ptr) >= 0) {}
     const due = !!ex.engine_report_due(this.ptr, frames);
-    const patched = this._view();
-    // Telemetry reports run on the audio clock, whether or not a view patch was produced: the header meter
-    // reads both channels and must not go stale when only the right one moves.
-    if (due && !patched) this._tick(false);
+    // Telemetry and view projection both run at REPORT_HZ on the audio clock, keeping non-report blocks pure DSP.
+    if (due && !this._view()) this._tick(false);
     return true;
   }
 }

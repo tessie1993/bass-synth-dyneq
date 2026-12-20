@@ -4,7 +4,7 @@
 
 use crate::shell::{jstr, put_shell};
 use crate::WasmHost;
-use bass_synth_dsp::filter::{write_curve_db, CURVE_BINS, FILTER_MENU_ORDER};
+use bass_synth_dsp::filter::{self, write_curve_db, FilterExtra, SynthFilterParams, CURVE_BINS, FILTER_MENU_ORDER};
 use bass_synth_dsp::knob::GESTURE_KEY;
 use bass_synth_dsp::matrix::slot_field_id;
 use bass_synth_dsp::pages_view::{self as pv, Drags};
@@ -13,9 +13,68 @@ use bass_synth_dsp::ui_law::{self, Readout};
 use std::cell::RefCell;
 use std::fmt::Write;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FilterCurveKey {
+    kind: u8,
+    cutoff_bits: u32,
+    res_bits: u32,
+    drive_bits: u32,
+    fat_bits: u32,
+    mix_bits: u32,
+    keytrack_bits: u32,
+    pan_bits: u32,
+    clean: bool,
+    sr_bits: u32,
+}
+
+impl FilterCurveKey {
+    fn of(p: &SynthFilterParams, ex: &FilterExtra, sr: f32) -> Self {
+        Self {
+            kind: p.kind as u8,
+            cutoff_bits: p.cutoff_hz.to_bits(),
+            res_bits: p.resonance.to_bits(),
+            drive_bits: p.drive.to_bits(),
+            fat_bits: p.fat.to_bits(),
+            mix_bits: p.mix.to_bits(),
+            keytrack_bits: p.keytrack.to_bits(),
+            pan_bits: ex.pan.to_bits(),
+            clean: ex.clean,
+            sr_bits: sr.to_bits(),
+        }
+    }
+}
+
+struct CachedCurve {
+    key: Option<FilterCurveKey>,
+    bins: Vec<f32>,
+}
+
+fn with_filter_curve<R>(
+    slot: usize,
+    p: &SynthFilterParams,
+    ex: &FilterExtra,
+    sr: f32,
+    f: impl FnOnce(&[f32]) -> R,
+) -> R {
+    let key = FilterCurveKey::of(p, ex, sr);
+    CURVES.with(|c| {
+        let mut c = c.borrow_mut();
+        let entry = &mut c[slot.min(1)];
+        if entry.key != Some(key) {
+            write_curve_db(p, ex, sr, &mut entry.bins);
+            entry.key = Some(key);
+        }
+        f(&entry.bins)
+    })
+}
+
 thread_local! {
     static DRAGS: RefCell<Drags> = const { RefCell::new(Vec::new()) };
-    static CURVE: RefCell<Vec<f32>> = RefCell::new(vec![0.0; 2 * CURVE_BINS]);
+    static CURVES: RefCell<[CachedCurve; 2]> = RefCell::new([
+        CachedCurve { key: None, bins: vec![0.0; 2 * CURVE_BINS] },
+        CachedCurve { key: None, bins: vec![0.0; 2 * CURVE_BINS] },
+    ]);
+    static PAD_OUT: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Readouts `pages_readout` gives, by kind.
@@ -293,15 +352,67 @@ pub unsafe extern "C" fn engine_pages_filter_view(
     let lit = pv::is_on(e.get_param(pv::filter_param(f, 0))) && (!mini || e.filter_fed(f));
     let cutoff = e.get_param(pv::filter_param(f, pv::SLOT_CUTOFF));
     let res = e.get_param(pv::filter_param(f, pv::SLOT_RES));
-    let view = CURVE.with(|c| {
-        let mut c = c.borrow_mut();
-        write_curve_db(p, &e.params.filter_extra[f as usize], e.sample_rate, &mut c);
-        pv::pad_view(&c, CURVE_BINS, lit, cutoff, res, w, h, dpr, mini, trace)
+    let view = with_filter_curve(f as usize, p, &e.params.filter_extra[f as usize], e.sample_rate, |c| {
+        pv::pad_view(c, CURVE_BINS, lit, cutoff, res, w, h, dpr, mini, trace)
     });
     let n = (PAD_AT + view.len()).min(host.ext_pcm.len());
     host.ext_pcm[0] = pv::db_y(0.0, h);
     host.ext_pcm[PAD_AT..n].copy_from_slice(&view[..n - PAD_AT]);
     n
+}
+
+/// Stateless main-thread filter display view (`PAGE_PAD`) computed from reported filter params so the AudioWorklet
+/// never runs the impulse response or Goertzel DFT when the user moves UI controls.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn ui_filter_view(
+    f: u32,
+    enabled: f32,
+    kind: f32,
+    cutoff: f32,
+    res: f32,
+    drive: f32,
+    fat: f32,
+    mix: f32,
+    keytrack: f32,
+    pan: f32,
+    clean: f32,
+    sr: f32,
+    fed: u32,
+    w: f32,
+    h: f32,
+    dpr: f32,
+    mini: u32,
+    trace: f32,
+) -> usize {
+    let f = f.min(1);
+    let mut p = SynthFilterParams::default();
+    let mut ex = FilterExtra::default();
+    for (slot, v) in [enabled, kind, cutoff, res, drive, fat, mix, keytrack, pan, clean]
+        .into_iter()
+        .enumerate()
+    {
+        if v.is_finite() {
+            filter::set_param(&mut p, &mut ex, slot as u32, v);
+        }
+    }
+    let mini = mini != 0;
+    let lit = p.enabled && (!mini || fed != 0);
+    let view = with_filter_curve(f as usize, &p, &ex, sr.max(1.0), |c| {
+        pv::pad_view(c, CURVE_BINS, lit, p.cutoff_hz, p.resonance, w, h, dpr, mini, trace)
+    });
+    PAD_OUT.with(|out| {
+        let mut out = out.borrow_mut();
+        out.clear();
+        out.push(pv::db_y(0.0, h));
+        out.extend_from_slice(&view);
+        out.len()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ui_filter_view_ptr() -> *const f32 {
+    PAD_OUT.with(|out| out.borrow().as_ptr())
 }
 
 /// Matrix row `slot`'s OUT graph on a `w` x `h` px canvas into the ext buffer (`PAGE_GRAPH`); returns the float
