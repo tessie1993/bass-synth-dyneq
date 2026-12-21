@@ -18,7 +18,6 @@ pub mod factory_arps;
 pub mod factory_clips;
 pub mod dynamic_eq;
 pub mod envelope;
-pub mod eq_view;
 #[rustfmt::skip]
 pub mod factory_filter;
 #[rustfmt::skip]
@@ -26,7 +25,6 @@ pub mod factory_fx;
 pub mod filter;
 pub mod fx;
 pub mod fx_rack;
-pub mod fx_view;
 #[rustfmt::skip]
 pub mod factory_lfo;
 pub mod asset_ref;
@@ -55,7 +53,6 @@ pub mod pages_view;
 pub mod param_meta;
 pub mod params;
 pub mod patch;
-pub mod phone_nav;
 pub mod transfer;
 #[rustfmt::skip]
 pub mod presets;
@@ -81,7 +78,6 @@ pub mod telemetry;
 pub mod tool_table;
 pub mod tuning;
 pub mod ui_law;
-pub mod view;
 pub mod voice_control;
 pub mod wavetable;
 pub mod wt_doc;

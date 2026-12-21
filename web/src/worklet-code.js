@@ -1,16 +1,11 @@
 // Inline AudioWorkletProcessor source string for zero-server Blob URL loading.
-// Holds the one Rust engine. The page sends { calls: [{ call, args, put, out, len, mul, need }], id, seq, tick }:
-// each call runs exports[call](host, ...args), where host is the history host for hist_* and the Rust engine otherwise
-// ('E' in args is the Rust engine, '$' the previous call's result). put copies bytes in before the call, out copies a
-// result buffer back. Inputs (engine_param_at, engine_param_toggle/step/pick, engine_knob, engine_wheel, engine_key, midi_message) queue in the
-// Rust engine, which applies each at its sample; any other change first lets the queued inputs apply, and
-// flush applies them at once (no blocks render while the audio is off). After each block (and each message) the
-// Rust engine projects what the controls show; a non-empty patch list goes out with telemetry and the param report,
-// and the next projection waits until the page says it drew that one ({ viewAck }). Nothing changed: nothing is sent.
+// Pure audio-thread host for the single Rust engine: renders audio blocks, drains queued inputs at their sample,
+// and posts raw numeric telemetry/curves/signals at REPORT_HZ (plus snap/changed only when params or header moved).
+// View projection (JSON/SVG/dial paths/watches) runs exclusively on the main thread via bass-synth-ui.
 
 export const WORKLET_PROCESSOR_SOURCE = `
 const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
-const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_report_due|engine_view_project|hist_create|hist_destroy)$/;
+const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_report_due|hist_create|hist_destroy)$/;
 const INPUT = /^(engine_param_at|engine_param_toggle|engine_param_step|engine_param_pick|engine_param_hold|engine_param_hold_end|engine_knob|engine_eq_q_wheel|engine_pages_control|engine_pages_filter_pad|engine_pages_filter1_route|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
@@ -22,7 +17,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.ack = 0;
     this.pending = [];
     this.capturing = false;
-    this.viewWait = false;
     this.port.onmessage = (ev) => this._message(ev.data);
     const opts = options && options.processorOptions;
     this.eqBands = opts ? opts.eqBands : 0;
@@ -41,7 +35,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       ex.hist_set_clean(this.hist, ptr);
       this.ex = ex;
       this.ptr = ptr;
-      this._tick(true);
+      this._tick(true, true);
       this.port.postMessage({ type: 'ready', sampleRate });
       const pending = this.pending;
       this.pending = [];
@@ -63,7 +57,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     } else if (p.to === 'pcm') {
       this._f32(ex.engine_pcm_in_reserve(this.ptr, d.length), d.length).set(d);
     } else if (p.to === 'wt') {
-      // A wavetable transfer message; the Rust engine answers it in engine_wt_transfer_apply (null: refused there)
       const at = ex.engine_wt_transfer_buf(this.ptr, d.length);
       if (at) new Uint8Array(ex.memory.buffer, at, d.length).set(d);
     } else {
@@ -112,10 +105,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   }
 
   _message(msg) {
-    if (msg && msg.viewAck) {
-      this.viewWait = false;
-      return;
-    }
     if (!msg || !Array.isArray(msg.calls)) return;
     if (!this.ptr) {
       this.pending.push(msg);
@@ -130,31 +119,11 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       error = String(err && err.message ? err.message : err);
     }
     if (msg.seq) this.ack = msg.seq;
-    if (msg.tick) {
-      let patch;
-      if (this.ptr && !this.viewWait) {
-        const n = this.ex.engine_view_project(this.ptr);
-        if (n) {
-          this.viewWait = true;
-          patch = new Uint8Array(this.ex.memory.buffer, this.ex.engine_view_ptr(this.ptr), n).slice();
-        }
-      }
-      this._tick(true, patch);
-    }
+    if (msg.tick) this._tick(true, !!msg.forceSnap);
     if (msg.id) this.port.postMessage({ id: msg.id, results, error });
   }
 
-  _view() {
-    if (this.viewWait) return false;
-    const ex = this.ex;
-    const n = ex.engine_view_project(this.ptr);
-    if (!n) return false;
-    this.viewWait = true;
-    this._tick(false, new Uint8Array(ex.memory.buffer, ex.engine_view_ptr(this.ptr), n).slice());
-    return true;
-  }
-
-  _tick(refresh, patch) {
+  _tick(refresh, forceSnap) {
     const ex = this.ex;
     const p = this.ptr;
     if (refresh) ex.engine_refresh_telemetry(p);
@@ -172,17 +141,28 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const modView = this._f32(ex.engine_ext_pcm_ptr(p), views).slice();
     const traces = ex.engine_lfo_traces(p);
     const lfoTraces = this._f32(ex.engine_ext_pcm_ptr(p), traces).slice();
-    const len = ex.engine_params_snapshot(p, this.hist);
-    const snap = this._f32(ex.engine_params_snapshot_ptr(p), len).slice();
-    const n = ex.engine_params_changed(p);
-    const changed = new Uint32Array(ex.memory.buffer, ex.engine_params_changed_ptr(p), n).slice();
-    transfer.push(rsCurve.buffer, modView.buffer, lfoTraces.buffer, snap.buffer, changed.buffer);
-    if (patch) transfer.push(patch.buffer);
-    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, changed, ack: this.ack, patch }, transfer);
+    const sigLen = ex.engine_signals(p);
+    const signals = this._f32(ex.engine_signals_ptr(p), sigLen).slice();
+    transfer.push(rsCurve.buffer, modView.buffer, lfoTraces.buffer, signals.buffer);
+    const msg = { type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, signals, ack: this.ack };
+    const convLen = ex.engine_conv_signal(p);
+    if (convLen) {
+      const conv = new Uint8Array(ex.memory.buffer, ex.engine_conv_signal_ptr(p), convLen).slice();
+      msg.conv = conv;
+      transfer.push(conv.buffer);
+    }
+    const snapLen = forceSnap ? ex.engine_params_snapshot(p, this.hist) : ex.engine_params_snapshot_if_changed(p, this.hist);
+    if (snapLen) {
+      const snap = this._f32(ex.engine_params_snapshot_ptr(p), snapLen).slice();
+      const chLen = forceSnap ? ex.engine_params_changed(p) : ex.engine_params_changed_len();
+      const changed = new Uint32Array(ex.memory.buffer, ex.engine_params_changed_ptr(p), chLen).slice();
+      msg.snap = snap;
+      msg.changed = changed;
+      transfer.push(snap.buffer, changed.buffer);
+    }
+    this.port.postMessage(msg, transfer);
   }
 
-  // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread; a bounce take
-  // that ended by itself sends its last chunk as done.
   _postCapture(done) {
     const ex = this.ex;
     if (!done && ex.capture_active && !ex.capture_active(this.ptr)) {
@@ -216,9 +196,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (outR !== outL) outR.set(this.heap.subarray(r, r + frames));
     if (this.capturing) this._postCapture(false);
     while (ex.engine_param_notice(this.ptr) >= 0) {}
-    const due = !!ex.engine_report_due(this.ptr, frames);
-    // Telemetry and view projection both run at REPORT_HZ on the audio clock, keeping non-report blocks pure DSP.
-    if (due && !this._view()) this._tick(false);
+    if (ex.engine_report_due(this.ptr, frames)) this._tick(false, false);
     return true;
   }
 }

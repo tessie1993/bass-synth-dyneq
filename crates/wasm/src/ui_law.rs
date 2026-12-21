@@ -21,6 +21,13 @@ pub(crate) fn put(s: &str) -> usize {
     })
 }
 
+pub(crate) fn read_ui_text(len: usize) -> String {
+    UI_TEXT.with(|b| {
+        let n = len.min(UI_TEXT_MAX);
+        String::from_utf8_lossy(&b.borrow()[..n]).into_owned()
+    })
+}
+
 #[no_mangle]
 pub extern "C" fn ui_text_ptr() -> *mut u8 {
     UI_TEXT.with(|b| b.borrow_mut().as_mut_ptr())

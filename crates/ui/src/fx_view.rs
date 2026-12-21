@@ -1,13 +1,13 @@
 //! FX rack page view laws: module display draw lists, meters, the sidechain preview, which controls show, menu
 //! steps and popup placement. The shell paints the draw lists as they come.
 
-use crate::filter::FILTER_MENU_ORDER;
-use crate::fx::curve::FxCurve;
-use crate::labels::{MOD_SOURCE, SC_AUDIO_SOURCE, SC_DURATION, SC_MODE};
-use crate::math::freq_to_norm;
-use crate::param_meta::meta;
-use crate::sidechain as sc;
-use crate::{sc_history, telemetry};
+use bass_synth_dsp::filter::FILTER_MENU_ORDER;
+use bass_synth_dsp::fx::curve::FxCurve;
+use bass_synth_dsp::labels::{MOD_SOURCE, SC_AUDIO_SOURCE, SC_DURATION, SC_MODE};
+use bass_synth_dsp::math::freq_to_norm;
+use bass_synth_dsp::param_meta::meta;
+use bass_synth_dsp::sidechain as sc;
+use bass_synth_dsp::{sc_history, telemetry};
 
 /// Draw ops; a record is [op, style, a, b, c, d].
 pub const OPS: [&str; 6] = ["BEGIN", "MOVE", "LINE", "STROKE", "FILL", "RECT"];

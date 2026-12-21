@@ -1,8 +1,8 @@
-//! FX rack page view laws (`bass_synth_dsp::fx_view`). Inputs go into float slots (`fx_view_in`: 0 the display's
+//! FX rack page view laws (`bass_synth_ui::fx_view`). Inputs go into float slots (`fx_view_in`: 0 the display's
 //! params, 1 and 2 its curves or the sidechain series); draw lists come back at `fx_view_out_ptr`.
 
 use crate::rules::{put_ids, put_text};
-use bass_synth_dsp::fx_view as v;
+use bass_synth_ui::fx_view as v;
 use std::cell::RefCell;
 
 thread_local! {

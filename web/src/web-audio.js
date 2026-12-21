@@ -765,25 +765,27 @@ export class WebAudioHost {
     else ask.resolve(msg.results);
   }
 
-  // Telemetry plus the Rust engine's param report: its snapshot and the ids it says changed. The page keeps the
-  // report only to draw it.
+  // Telemetry plus optional param snapshot/changed ids when engine params or header moved.
   _onTick(msg) {
-    if (msg.patch) this._patchIn(msg.patch);
     this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
     this._lfoTraces = msg.lfoTraces;
+    if (msg.signals) this._signals = msg.signals;
+    if (msg.conv) this._convBytes = msg.conv;
     const was = this._snap;
-    this._snap = msg.snap;
-    // Emit 'tick' only after curves, modView, lfoTraces and snap are updated so listeners never read stale state
+    const hasSnap = !!(msg.snap && msg.snap.length);
+    if (hasSnap) this._snap = msg.snap;
     this._emit('tick');
-    const head = (k) => (was.length ? was[k] : -1);
-    const moved = (k) => head(k) !== this._snap[k];
-    const ids = Array.from(msg.changed);
+    this._projectViewSoon();
     const bulk = this._bulkSeq > 0 && msg.ack >= this._bulkSeq;
     if (bulk) this._bulkSeq = 0;
+    if (!hasSnap && !bulk) return;
+    const head = (k) => (was.length ? was[k] : -1);
+    const moved = (k) => head(k) !== this._snap[k];
+    const ids = msg.changed ? Array.from(msg.changed) : [];
     if (ids.length || moved(_AE_SNAP.GRAPHS)) {
       this._rev++;
       this._viewSoon();
@@ -3261,40 +3263,60 @@ export class WebAudioHost {
     return this.on('patch', fn);
   }
 
-  _patchIn(bytes) {
-    let parsed = null;
-    try {
-      parsed = JSON.parse(_aeText(bytes));
-    } catch (err) {
-      if (typeof console !== 'undefined' && console.error) console.error('[WebAudioHost patch parse]', err);
-      if (this._port) this._port.postMessage({ viewAck: true });
-      return;
-    }
-    if (this._patches) this._patches.push(...parsed);
-    else this._patches = parsed;
-    if (this._patchRaf) return;
+  _projectViewSoon() {
+    if (this._patchRaf || !this._ex || !this._snap.length) return;
     this._patchRaf = requestAnimationFrame(() => {
       this._patchRaf = 0;
-      const list = this._patches;
-      this._patches = null;
-      try {
-        if (list && list.length) this._emit('patch', list);
-      } finally {
-        if (this._port) this._port.postMessage({ viewAck: true });
-      }
+      this._projectView();
     });
   }
 
-  // Watch `what` (VIEW_WATCH.TELEMETRY: telemetry value `index`; VIEW_WATCH.OSC: oscillator `index`'s display) under
-  // `key` while `on`: patches with that id come only while watched.
-  watchView(key, what, index, on) {
-    const data = _aeBytes(key);
-    this._call([_aeCall('engine_view_watch', [data.length, what >>> 0, index >>> 0, on ? 1 : 0], { put: [{ to: 'text', data }] })]);
+  _projectView() {
+    const ex = this._ex;
+    if (!ex || !ex.ui_view_project || !this._snap.length) return;
+    const vals = this._snap.subarray(ex.ui_snap_head());
+    const copy = (slot, src) => {
+      const n = src ? src.length : 0;
+      if (n) _aeMem(ex, Float32Array, ex.ui_view_in(slot, n), n).set(src);
+      return n;
+    };
+    const conv = this._convBytes;
+    const convLen = conv ? conv.length : 0;
+    if (convLen) {
+      _aeMem(ex, Uint8Array, ex.ui_view_conv_in(convLen), convLen).set(conv);
+      this._convBytes = null;
+    }
+    const len = ex.ui_view_project(
+      copy(0, vals),
+      copy(1, this._modView),
+      copy(2, this._telemetry),
+      copy(3, this._signals),
+      convLen,
+    );
+    if (!len) return;
+    try {
+      const list = JSON.parse(_aeText(_aeMem(ex, Uint8Array, ex.ui_view_ptr(), len)));
+      if (list && list.length) this._emit('patch', list);
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.error) console.error('[WebAudioHost patch parse]', err);
+    }
   }
 
-  // The next patch list carries every control again (a pane was built after the first one).
+  // Watch `what` (VIEW_WATCH.TELEMETRY / VIEW_WATCH.OSC) locally on the main-thread ViewProjector (zero worklet traffic).
+  watchView(key, what, index, on) {
+    const ex = this._ex;
+    if (!ex || !ex.ui_view_watch) return;
+    const data = _aeBytes(key).subarray(0, ex.ui_text_max());
+    _aeMem(ex, Uint8Array, ex.ui_text_ptr(), data.length).set(data);
+    ex.ui_view_watch(data.length, what >>> 0, index >>> 0, on ? 1 : 0);
+    this._projectViewSoon();
+  }
+
+  // The next main-thread projection emits every control again (zero worklet traffic).
   resendView() {
-    this._call([_aeCall('engine_view_resend', [])]);
+    if (!this._ex || !this._ex.ui_view_resend) return;
+    this._ex.ui_view_resend();
+    this._projectViewSoon();
   }
 
   // A step button of param `id` held from page time `at`: the Rust engine steps it by `delta` and repeats while held.

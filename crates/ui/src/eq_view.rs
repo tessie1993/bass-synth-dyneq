@@ -1,14 +1,14 @@
 //! The dynamic EQ editor's view laws: plot geometry and grid, the band matrix rows and cells, the meters and their
 //! readouts, the band channel menu, and the Q wheel the engine runs on its own value.
 
-use crate::dynamic_eq::auto_eq::SPEC_BINS;
-use crate::dynamic_eq::EDGE_SLOPES_DB;
-use crate::labels::note_name;
-use crate::math::{freq_to_norm, norm_to_freq};
-use crate::midi_map::MidiAction;
-use crate::param_meta::{from_norm, meta, to_norm};
-use crate::ui_law::{eq_readout, EqReadout};
-use crate::BassSynthEngine;
+use bass_synth_dsp::dynamic_eq::auto_eq::SPEC_BINS;
+use bass_synth_dsp::dynamic_eq::EDGE_SLOPES_DB;
+use bass_synth_dsp::labels::note_name;
+use bass_synth_dsp::math::{freq_to_norm, norm_to_freq};
+use bass_synth_dsp::midi_map::MidiAction;
+use bass_synth_dsp::param_meta::{from_norm, meta, to_norm};
+use bass_synth_dsp::ui_law::{eq_readout, EqReadout};
+use bass_synth_dsp::BassSynthEngine;
 
 const BAND_BASE: u32 = 500;
 const BAND_STRIDE: u32 = 30;
@@ -178,7 +178,7 @@ pub fn matrix_cell_text(r: usize, v: f32) -> String {
     let mut s = String::new();
     match MATRIX_ROWS.get(r).map(|row| row.2) {
         Some(CellText::Readout(kind)) => eq_readout(kind, v, &mut s),
-        Some(CellText::Q) => s = crate::knob::fixed2(v as f64),
+        Some(CellText::Q) => s = bass_synth_dsp::knob::fixed2(v as f64),
         _ => {}
     }
     s
@@ -288,18 +288,16 @@ pub fn q_wheel(id: u32, q: f32, dy: f32) -> f32 {
     meta(id).map_or(next, |m| next.clamp(m.min, m.max))
 }
 
-impl BassSynthEngine {
-    /// A wheel notch (`dy` as deltaY) over EQ band `band` at page time `event_ms`: steps its Q from the stored
-    /// value. Nothing for a band switched off. True when it queued a value.
-    pub fn eq_q_wheel_input(&mut self, band: u32, dy: f32, event_ms: f64) -> bool {
-        if band >= BANDS || !band_on(self.get_param(band_param(band, FIELD_ON))) {
-            return false;
-        }
-        let id = band_param(band, FIELD_Q);
-        let value = q_wheel(id, self.get_param(id), dy);
-        self.input_at(event_ms, MidiAction::Param { id, value });
-        true
+/// A wheel notch (`dy` as deltaY) over EQ band `band` at page time `event_ms`: steps its Q from the stored
+/// value. Nothing for a band switched off. True when it queued a value.
+pub fn eq_q_wheel_input(e: &mut BassSynthEngine, band: u32, dy: f32, event_ms: f64) -> bool {
+    if band >= BANDS || !band_on(e.get_param(band_param(band, FIELD_ON))) {
+        return false;
     }
+    let id = band_param(band, FIELD_Q);
+    let value = q_wheel(id, e.get_param(id), dy);
+    e.input_at(event_ms, MidiAction::Param { id, value });
+    true
 }
 
 // --- Menus ---
@@ -454,7 +452,7 @@ pub fn slider_text(id: u32, v: f32) -> String {
     let mut s = String::new();
     match text {
         SliderText::Readout(kind) => eq_readout(kind, v, &mut s),
-        SliderText::Q => s = crate::knob::fixed2(v as f64),
+        SliderText::Q => s = bass_synth_dsp::knob::fixed2(v as f64),
         SliderText::Rms if v <= RMS_PEAK_MS => s.push_str("Peak"),
         SliderText::Rms => s = format!("{v:.0} ms"),
         SliderText::Ms(d) => s = format!("{v:.d$} ms"),
@@ -528,7 +526,7 @@ pub fn tether(eff_hz: f32, hz: f32) -> bool {
 
 /// X px of a band's Q handle (`side` 0 left, 1 right) around its node at `cx`.
 pub fn q_handle_x(cx: f32, q: f32, side: u32) -> f32 {
-    let d = crate::ui_law::eq_q_handle_dist(q);
+    let d = bass_synth_dsp::ui_law::eq_q_handle_dist(q);
     if side == 0 {
         cx - d
     } else {
@@ -538,7 +536,7 @@ pub fn q_handle_x(cx: f32, q: f32, side: u32) -> f32 {
 
 /// Q of a band whose handle (`side` 0 left, 1 right) is dragged to `px` from its node at `cx`.
 pub fn q_handle_drag(cx: f32, px: f32, side: u32) -> f32 {
-    crate::ui_law::eq_q_from_drag(if side == 0 { cx - px } else { px - cx })
+    bass_synth_dsp::ui_law::eq_q_from_drag(if side == 0 { cx - px } else { px - cx })
 }
 
 /// Frequency of edge filter param `id` dragged to `px` on a plot from `x0`, `w` px wide, within its range.
@@ -853,13 +851,13 @@ mod tests {
         let q = band_param(2, FIELD_Q);
         e.set_param(on, 0.0);
         e.set_param(q, 1.0);
-        assert!(!e.eq_q_wheel_input(2, -1.0, f64::NAN), "a band switched off");
+        assert!(!eq_q_wheel_input(&mut e, 2, -1.0, f64::NAN), "a band switched off");
         e.set_param(on, 1.0);
-        assert!(e.eq_q_wheel_input(2, -1.0, f64::NAN));
-        let mut tel = vec![0.0; crate::TELEMETRY_LEN];
+        assert!(eq_q_wheel_input(&mut e, 2, -1.0, f64::NAN));
+        let mut tel = vec![0.0; bass_synth_dsp::TELEMETRY_LEN];
         e.flush_inputs(&mut tel);
         assert!(close(e.get_param(q), 1.12));
-        assert!(!e.eq_q_wheel_input(BANDS, -1.0, f64::NAN));
+        assert!(!eq_q_wheel_input(&mut e, BANDS, -1.0, f64::NAN));
     }
 
     #[test]
@@ -924,10 +922,16 @@ mod tests {
         assert!(whisker(0.2, false) && !whisker(0.2, true) && whisker(-0.3, true));
         assert!(live_dot(-0.1) && !live_dot(0.05));
         assert!(tether(110.0, 100.0) && !tether(101.0, 100.0) && !tether(10.0, 100.0));
-        assert_eq!(q_handle_x(100.0, 4.0, 0), 100.0 - crate::ui_law::eq_q_handle_dist(4.0));
-        let d = crate::ui_law::eq_q_handle_dist(4.0);
+        assert_eq!(
+            q_handle_x(100.0, 4.0, 0),
+            100.0 - bass_synth_dsp::ui_law::eq_q_handle_dist(4.0)
+        );
+        let d = bass_synth_dsp::ui_law::eq_q_handle_dist(4.0);
         assert!(close(q_handle_drag(100.0, 100.0 - d, 0), 4.0) && close(q_handle_drag(100.0, 100.0 + d, 1), 4.0));
-        assert_eq!(q_handle_x(100.0, 4.0, 1), 100.0 + crate::ui_law::eq_q_handle_dist(4.0));
+        assert_eq!(
+            q_handle_x(100.0, 4.0, 1),
+            100.0 + bass_synth_dsp::ui_law::eq_q_handle_dist(4.0)
+        );
     }
 
     #[test]

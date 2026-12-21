@@ -1,9 +1,9 @@
-//! The dynamic EQ editor's view laws (`bass_synth_dsp::eq_view`) and its Q wheel input. Text goes through the
+//! The dynamic EQ editor's view laws (`bass_synth_ui::eq_view`) and its Q wheel input. Text goes through the
 //! rules text buffer (`WebAudioHost.ruleText`).
 
 use crate::rules::put_text;
 use crate::WasmHost;
-use bass_synth_dsp::eq_view as v;
+use bass_synth_ui::eq_view as v;
 
 #[no_mangle]
 pub extern "C" fn eq_plot_rect(css_w: f32, css_h: f32, k: u32) -> f32 {
@@ -338,14 +338,14 @@ pub extern "C" fn eq_chip_scroll(left: f32, w: f32, view_w: f32, scroll: f32) ->
 /// A wheel notch over EQ band `band` at page time `event_ms` (`BassSynthEngine::eq_q_wheel_input`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_eq_q_wheel(ptr: *mut WasmHost, band: u32, dy: f32, event_ms: f64) -> u32 {
-    (*ptr).engine.eq_q_wheel_input(band, dy, event_ms) as u32
+    v::eq_q_wheel_input(&mut (*ptr).engine, band, dy, event_ms) as u32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{engine_create, engine_destroy, engine_get_param, engine_inputs_flush, engine_set_param};
-    use bass_synth_dsp::eq_view::{band_param, FIELD_ON, FIELD_Q};
+    use bass_synth_ui::eq_view::{band_param, FIELD_ON, FIELD_Q};
 
     fn text(n: usize) -> String {
         unsafe { String::from_utf8_lossy(core::slice::from_raw_parts(crate::rules::rules_text_ptr(), n)).into_owned() }

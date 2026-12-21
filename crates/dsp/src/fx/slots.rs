@@ -354,6 +354,35 @@ impl SlotRack {
         out
     }
 
+    /// True when `data` equals `self.to_floats()`, without allocating.
+    pub fn matches_floats(&self, data: &[f32]) -> bool {
+        let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        let Some(&count) = data.first() else { return false };
+        if !same(count, self.copies.len() as f32) {
+            return false;
+        }
+        let mut at = 1;
+        for c in &self.copies {
+            if at + 3 > data.len() {
+                return false;
+            }
+            if !same(data[at], c.kind as f32)
+                || !same(data[at + 1], c.bus as f32)
+                || !same(data[at + 2], c.after as f32)
+            {
+                return false;
+            }
+            at += 3;
+            for id in kind_ids(c.kind) {
+                if at >= data.len() || !same(data[at], c.params.get_id(id).unwrap_or(0.0)) {
+                    return false;
+                }
+                at += 1;
+            }
+        }
+        at == data.len()
+    }
+
     /// Takes one `to_floats` run off the front of `src`; None when it does not parse.
     pub fn read_floats(src: &mut &[f32]) -> Option<Vec<f32>> {
         let all = *src;

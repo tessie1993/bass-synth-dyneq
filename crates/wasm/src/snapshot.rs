@@ -68,6 +68,37 @@ fn graphs_version(e: &BassSynthEngine) -> f32 {
     fold(h)
 }
 
+thread_local! {
+    static LAST_HEAD: RefCell<[f32; SNAP_HEAD]> = const { RefCell::new([f32::NAN; SNAP_HEAD]) };
+}
+
+fn fill_head(host: &WasmHost, hist: *const HistHost, check_dirty: bool, head: &mut [f32; SNAP_HEAD]) -> bool {
+    let ids = param_ids();
+    head[H_MAGIC] = SNAP_MAGIC;
+    head[H_COUNT] = ids.len() as f32;
+    head[H_GRAPHS] = graphs_version(&host.engine);
+    if !hist.is_null() {
+        head[H_UNDO] = unsafe { hist_depth(hist, 0) } as f32;
+        head[H_REDO] = unsafe { hist_depth(hist, 1) } as f32;
+        head[H_SLOT] = unsafe { hist_slot_active(hist) } as f32;
+        let n = unsafe { hist_lock_count(hist) };
+        let mut h = mix(SEED, n);
+        for i in 0..n {
+            h = mix(h, unsafe { hist_lock_at(hist, i) });
+        }
+        head[H_LOCKS] = fold(h);
+        if check_dirty {
+            head[H_DIRTY] = unsafe { hist_dirty(hist, host) } as f32;
+        }
+    }
+    head[H_LEARN] = host.midi.learn_target().map_or(-1.0, |id| id as f32);
+    head[H_PRESET] = host.engine.active_preset as f32;
+    LAST_HEAD.with(|last| {
+        let last = last.borrow();
+        (0..SNAP_HEAD).any(|i| i != H_DIRTY && last[i].to_bits() != head[i].to_bits())
+    })
+}
+
 /// Fills the snapshot buffer from the engine and `hist` (may be null: history fields read 0); returns its
 /// length in floats.
 #[no_mangle]
@@ -75,23 +106,8 @@ pub unsafe extern "C" fn engine_params_snapshot(ptr: *const WasmHost, hist: *con
     let host = &*ptr;
     let ids = param_ids();
     let mut head = [0.0_f32; SNAP_HEAD];
-    head[H_MAGIC] = SNAP_MAGIC;
-    head[H_COUNT] = ids.len() as f32;
-    head[H_GRAPHS] = graphs_version(&host.engine);
-    if !hist.is_null() {
-        head[H_UNDO] = hist_depth(hist, 0) as f32;
-        head[H_REDO] = hist_depth(hist, 1) as f32;
-        head[H_SLOT] = hist_slot_active(hist) as f32;
-        let n = hist_lock_count(hist);
-        let mut h = mix(SEED, n);
-        for i in 0..n {
-            h = mix(h, hist_lock_at(hist, i));
-        }
-        head[H_LOCKS] = fold(h);
-        head[H_DIRTY] = hist_dirty(hist, ptr) as f32;
-    }
-    head[H_LEARN] = host.midi.learn_target().map_or(-1.0, |id| id as f32);
-    head[H_PRESET] = host.engine.active_preset as f32;
+    fill_head(host, hist, true, &mut head);
+    LAST_HEAD.with(|last| *last.borrow_mut() = head);
     BUF.with(|b| {
         let mut b = b.borrow_mut();
         let len = b.len();
@@ -101,6 +117,45 @@ pub unsafe extern "C" fn engine_params_snapshot(ptr: *const WasmHost, hist: *con
             *dst = host.engine.get_param(id);
         }
         len
+    })
+}
+
+/// Like `engine_params_snapshot` followed by `engine_params_changed`, but skips `hist_dirty` and returns 0 when
+/// no param value or snapshot header field changed since the last call (keeps idle AudioWorklet ticks allocation-free).
+#[no_mangle]
+pub unsafe extern "C" fn engine_params_snapshot_if_changed(ptr: *const WasmHost, hist: *const HistHost) -> usize {
+    let host = &*ptr;
+    let ids = param_ids();
+    let mut head = [0.0_f32; SNAP_HEAD];
+    let head_moved = fill_head(host, hist, false, &mut head);
+    let params_moved = BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        let (_, dst_vals) = b.split_at_mut(SNAP_HEAD);
+        SENT.with(|s| {
+            let (sent, changed) = &mut *s.borrow_mut();
+            changed.clear();
+            for (row, (dst, &id)) in dst_vals.iter_mut().zip(ids).enumerate() {
+                let v = host.engine.get_param(id);
+                *dst = v;
+                if sent[row].to_bits() != v.to_bits() {
+                    sent[row] = v;
+                    changed.push(id);
+                }
+            }
+            !changed.is_empty()
+        })
+    });
+    if !head_moved && !params_moved {
+        return 0;
+    }
+    if !hist.is_null() {
+        head[H_DIRTY] = hist_dirty(hist, ptr) as f32;
+    }
+    LAST_HEAD.with(|last| *last.borrow_mut() = head);
+    BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        b[..SNAP_HEAD].copy_from_slice(&head);
+        b.len()
     })
 }
 
@@ -132,8 +187,18 @@ pub extern "C" fn engine_params_changed(_ptr: *const WasmHost) -> usize {
 }
 
 #[no_mangle]
+pub extern "C" fn engine_params_changed_len() -> usize {
+    SENT.with(|s| s.borrow().1.len())
+}
+
+#[no_mangle]
 pub extern "C" fn engine_params_changed_ptr(_ptr: *const WasmHost) -> *const u32 {
     SENT.with(|s| s.borrow().1.as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn ui_snap_head() -> usize {
+    SNAP_HEAD
 }
 
 /// Index of param `id`'s value in a snapshot, -1 for an unknown id.

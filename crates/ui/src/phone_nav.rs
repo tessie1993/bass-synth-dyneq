@@ -1,7 +1,7 @@
 //! Navigation and the oscillator page on a phone: the pages, the bottom-bar group that holds each, the SOUND strip,
 //! where the view modes live, the oscillator header's ⋯ menu, the pitch row and the keyboard bar's defaults.
 
-use crate::osc_panel::osc_id;
+use bass_synth_dsp::osc_panel::osc_id;
 
 /// Pages, by the key the URL hash and the page markup use, in tab order.
 pub const PAGES: [&str; 10] = [
@@ -131,10 +131,30 @@ pub const KB_WHEELS_SHOWN: bool = false;
 /// Labels of the keyboard bar's own controls: the wheels toggle and the octave control's sheet.
 pub const KB_BAR_LABELS: [&str; 2] = ["WHEELS", "OCTAVE"];
 
+/// Navigation label lists for `ui_tables` (moved out of `bass-synth-dsp`).
+pub const NAV_LABEL_LISTS: [(&str, &[&str]); 16] = [
+    ("NAV_PAGE", &PAGES),
+    ("NAV_PAGE_LABEL", &PAGE_LABELS),
+    ("NAV_PAGE_SCREEN", &PAGE_SCREENS),
+    ("NAV_SCREEN", &SCREENS),
+    ("NAV_GROUP", &GROUPS),
+    ("NAV_GROUP_LABEL", &GROUP_LABELS),
+    ("SOUND_STRIP", &SOUND_STRIP),
+    ("SOUND_STRIP_LABEL", &SOUND_STRIP_LABELS),
+    ("SOUND_STRIP_NAME", &SOUND_STRIP_NAMES),
+    ("SOUND_STRIP_SCREEN", &SOUND_STRIP_SCREENS),
+    ("VIEW_MODE", &VIEW_MODES),
+    ("VIEW_MODE_LABEL", &VIEW_MODE_LABELS),
+    ("VIEW_MODE_SHORT", &VIEW_MODE_SHORT),
+    ("OSC_MENU", &OSC_MENU),
+    ("PITCH_ROW", &PITCH_ROW),
+    ("KB_BAR", &KB_BAR_LABELS),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::param_meta::meta;
+    use bass_synth_dsp::param_meta::meta;
 
     fn screen(key: &str) -> usize {
         screen_index(key).unwrap()

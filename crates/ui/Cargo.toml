@@ -1,0 +1,8 @@
+[package]
+name = "bass-synth-ui"
+version = "0.1.0"
+edition = "2021"
+description = "UI presentation, view projection, and navigation laws separated from bass-synth-dsp"
+
+[dependencies]
+bass-synth-dsp = { path = "../dsp" }

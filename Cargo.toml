@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/dsp",
+    "crates/ui",
     "crates/wasm",
     "crates/formats",
     "crates/rec",

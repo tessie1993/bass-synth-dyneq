@@ -96,7 +96,7 @@ impl Snapshot {
             .iter()
             .zip(&self.params)
             .all(|(&id, &v)| is_live_param(id) || same(engine.get_param(id), v));
-        let fx_same = all_same(&engine.fx.slots.to_floats(), &self.fx_copies)
+        let fx_same = engine.fx.slots.matches_floats(&self.fx_copies)
             && self
                 .wt_doc
                 .as_ref()

@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bass-synth-dsp = { path = "../dsp" }
+bass-synth-ui = { path = "../ui" }
 bass-synth-formats = { path = "../formats" }
 bass-synth-rec = { path = "../rec", optional = true }
 

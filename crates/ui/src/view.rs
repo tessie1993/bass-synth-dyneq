@@ -8,12 +8,12 @@
 //! `{ "id": "<key>", "text": "<text>" }` for a text signal. `ring` is `[lo, hi, cur | null, active]` in knob
 //! fractions, or null when no row modulates the control.
 
-use crate::history::param_ids;
-use crate::knob::Dial;
-use crate::matrix::{MOD_VIEW_LEN, MOD_VIEW_STRIDE};
-use crate::param_meta::{self, meta, Kind, ParamMeta};
-use crate::ui_law::{self, Readout};
-use crate::BassSynthEngine;
+use bass_synth_dsp::history::param_ids;
+use bass_synth_dsp::knob::Dial;
+use bass_synth_dsp::matrix::{MOD_VIEW_LEN, MOD_VIEW_STRIDE};
+use bass_synth_dsp::param_meta::{self, meta, Kind, ParamMeta};
+use bass_synth_dsp::ui_law::{self, Readout};
+use bass_synth_dsp::BassSynthEngine;
 use std::fmt::Write;
 
 /// Knob positions per full travel.
@@ -184,6 +184,21 @@ impl ViewProjector {
         push_json_str(&mut self.out, key);
     }
 
+    /// Projects controls and watched telemetry purely from plain numeric slices (param values in `param_ids()`
+    /// order, `mod_view` records, and telemetry). Needs no `BassSynthEngine`, so it runs on the main thread.
+    pub fn project_snapshot(&mut self, values: &[f32], mods: &[f32], telemetry: &[f32]) {
+        self.out.clear();
+        self.count = 0;
+        self.values_moved = false;
+        self.project_rings_from(mods);
+        let ids = param_ids();
+        for (row, &id) in ids.iter().enumerate() {
+            let v = values.get(row).copied().unwrap_or(0.0);
+            self.project_row(row, id, v);
+        }
+        self.project_telemetry(telemetry);
+    }
+
     /// Starts a projection: the param controls of `e` and the watched telemetry.
     pub fn project(&mut self, e: &BassSynthEngine, telemetry: &[f32]) {
         self.out.clear();
@@ -193,50 +208,62 @@ impl ViewProjector {
         let ids = param_ids();
         for (row, &id) in ids.iter().enumerate() {
             let v = e.get_param(id);
-            let bits = v.to_bits();
-            let ring = self.ring[row];
-            let moved = bits != self.raw[row];
-            let prev = self.sent[row].take();
-            if !moved && prev.as_ref().is_some_and(|p| p.ring == ring) {
-                self.sent[row] = prev;
-                continue;
-            }
-            let Some(m) = meta(id) else { continue };
-            self.raw[row] = bits;
-            let next = match prev.clone() {
-                Some(mut p) if !moved => {
-                    p.ring = ring;
-                    p
-                }
-                _ => {
-                    self.values_moved = true;
-                    ControlView::of(m, v, ring)
-                }
-            };
-            self.patch_control(id, m, prev.as_ref(), &next);
-            self.sent[row] = Some(next);
+            self.project_row(row, id, v);
         }
         self.project_telemetry(telemetry);
     }
 
-    fn project_rings(&mut self, e: &BassSynthEngine) {
-        self.ring.fill(NO_RING);
-        if e.mod_view(&mut self.mods) == 0 {
+    fn project_row(&mut self, row: usize, id: u32, v: f32) {
+        let bits = v.to_bits();
+        let ring = self.ring[row];
+        let moved = bits != self.raw[row];
+        let prev = self.sent[row].take();
+        if !moved && prev.as_ref().is_some_and(|p| p.ring == ring) {
+            self.sent[row] = prev;
             return;
         }
+        let Some(m) = meta(id) else { return };
+        self.raw[row] = bits;
+        let next = match prev.clone() {
+            Some(mut p) if !moved => {
+                p.ring = ring;
+                p
+            }
+            _ => {
+                self.values_moved = true;
+                ControlView::of(m, v, ring)
+            }
+        };
+        self.patch_control(id, m, prev.as_ref(), &next);
+        self.sent[row] = Some(next);
+    }
+
+    fn project_rings(&mut self, e: &BassSynthEngine) {
+        if e.mod_view(&mut self.mods) == 0 {
+            self.ring.fill(NO_RING);
+            return;
+        }
+        let mods = std::mem::take(&mut self.mods);
+        self.project_rings_from(&mods);
+        self.mods = mods;
+    }
+
+    fn project_rings_from(&mut self, mods: &[f32]) {
+        self.ring.fill(NO_RING);
+        let Some(&count) = mods.first() else { return };
         let ids = param_ids();
-        let n = self.mods[0] as usize;
+        let n = (count.max(0.0) as usize).min(mods.len().saturating_sub(1) / MOD_VIEW_STRIDE);
         for k in 0..n {
             let o = 1 + k * MOD_VIEW_STRIDE;
-            let Ok(row) = ids.binary_search(&(self.mods[o] as u32)) else {
+            let Ok(row) = ids.binary_search(&(mods[o] as u32)) else {
                 continue;
             };
-            let cur = self.mods[o + 3];
+            let cur = mods[o + 3];
             self.ring[row] = [
-                fine(self.mods[o + 1]),
-                fine(self.mods[o + 2]),
+                fine(mods[o + 1]),
+                fine(mods[o + 2]),
                 if cur.is_nan() { NO_CUR } else { fine(cur) },
-                (self.mods[o + 5] != 0.0) as i16,
+                (mods[o + 5] != 0.0) as i16,
             ];
         }
     }
@@ -403,8 +430,8 @@ impl ViewProjector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modulation::ModSource;
-    use crate::TELEMETRY_LEN;
+    use bass_synth_dsp::modulation::ModSource;
+    use bass_synth_dsp::TELEMETRY_LEN;
 
     const BLOCK: usize = 128;
 
@@ -514,7 +541,7 @@ mod tests {
         let mut p = ViewProjector::new();
         step(&mut p, &mut e);
         let mut t = tele(&e);
-        let k = crate::telemetry::OSC;
+        let k = bass_synth_dsp::telemetry::OSC;
         for i in 0..20 {
             t[k] = i as f32 * 0.1;
             p.project(&e, &t);

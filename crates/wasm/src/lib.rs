@@ -102,8 +102,9 @@ pub struct WasmHost {
     seq_log: Vec<f32>,
     osc_displays: [bass_synth_dsp::osc_view::OscDisplay; 3],
     osc_gesture: u32,
-    view: bass_synth_dsp::view::ViewProjector,
+    signals: [f32; 5],
     view_text: String,
+    conv_sent: String,
 }
 
 #[no_mangle]
@@ -131,8 +132,9 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         seq_log: vec![0.0; SEQ_LOG_FLOATS],
         osc_displays: std::array::from_fn(bass_synth_dsp::osc_view::OscDisplay::for_osc),
         osc_gesture: 0,
-        view: bass_synth_dsp::view::ViewProjector::new(),
+        signals: [0.0; 5],
         view_text: String::new(),
+        conv_sent: String::new(),
     });
     Box::into_raw(host)
 }

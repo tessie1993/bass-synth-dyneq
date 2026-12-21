@@ -1,7 +1,7 @@
-//! Phone navigation for the web shell (`bass_synth_dsp::phone_nav`): which group holds a screen, what a press on
+//! Phone navigation for the web shell (`bass_synth_ui::phone_nav`): which group holds a screen, what a press on
 //! a group opens, the oscillator pitch row's params, and the ids the shell reads from the tables.
 
-use bass_synth_dsp::phone_nav as nav;
+use bass_synth_ui::phone_nav as nav;
 
 /// Ids of the shell tables: NAV (first extra page, the view modes' group, the wheels' start state) and OSC_MENU.
 pub(crate) fn nav_ids() -> Vec<(&'static str, &'static str, u32)> {

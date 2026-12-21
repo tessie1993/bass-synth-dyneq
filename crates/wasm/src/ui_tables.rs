@@ -244,11 +244,11 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(named("GESTURE", &ov::GESTURES))
         .chain(named("WTE_TEXT", &ov::WTE_TEXTS))
         .chain(named("ARP_PANE", &crate::seq_text::ARP_PANES))
-        .chain(named("FX_DRAW", &bass_synth_dsp::fx_view::OPS))
-        .chain([("FX_DRAW", "RECORD", bass_synth_dsp::fx_view::RECORD as u32)])
-        .chain(named("FX_STYLE", &bass_synth_dsp::fx_view::STYLES))
-        .chain(named("FX_DISP", &bass_synth_dsp::fx_view::DISPS))
-        .chain(named("FX_SC_PART", &bass_synth_dsp::fx_view::SC_PARTS));
+        .chain(named("FX_DRAW", &bass_synth_ui::fx_view::OPS))
+        .chain([("FX_DRAW", "RECORD", bass_synth_ui::fx_view::RECORD as u32)])
+        .chain(named("FX_STYLE", &bass_synth_ui::fx_view::STYLES))
+        .chain(named("FX_DISP", &bass_synth_ui::fx_view::DISPS))
+        .chain(named("FX_SC_PART", &bass_synth_ui::fx_view::SC_PARTS));
     use bass_synth_dsp::curve_edit as ce;
     use bass_synth_dsp::matrix as mx;
     let curve = [
@@ -279,10 +279,10 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("WHEEL", "MOD", crate::knob::WHEEL_MOD),
         ])
         .chain([
-            ("EQ_AXIS", "GAIN", bass_synth_dsp::eq_view::AXIS_GAIN),
-            ("EQ_AXIS", "SPEC", bass_synth_dsp::eq_view::AXIS_SPEC),
-            ("EQ_AXIS", "FREQ_GRID", bass_synth_dsp::eq_view::AXIS_FREQ_GRID),
-            ("EQ_AXIS", "FREQ_LABEL", bass_synth_dsp::eq_view::AXIS_FREQ_LABEL),
+            ("EQ_AXIS", "GAIN", bass_synth_ui::eq_view::AXIS_GAIN),
+            ("EQ_AXIS", "SPEC", bass_synth_ui::eq_view::AXIS_SPEC),
+            ("EQ_AXIS", "FREQ_GRID", bass_synth_ui::eq_view::AXIS_FREQ_GRID),
+            ("EQ_AXIS", "FREQ_LABEL", bass_synth_ui::eq_view::AXIS_FREQ_LABEL),
         ])
         .chain(crate::snapshot::HEAD_FIELDS.iter().map(|&(n, i)| ("SNAP", n, i as u32)))
         .chain([("SNAP", "HEAD", crate::snapshot::SNAP_HEAD as u32)])
@@ -363,6 +363,11 @@ pub(crate) fn label_lists() -> Vec<(&'static str, Vec<String>)> {
     let mut lists: Vec<(&'static str, Vec<String>)> = LISTS
         .iter()
         .map(|l| (l.key, l.labels.iter().map(|s| s.to_string()).collect()))
+        .chain(
+            bass_synth_ui::phone_nav::NAV_LABEL_LISTS
+                .iter()
+                .map(|(k, ls)| (*k, ls.iter().map(|s| s.to_string()).collect())),
+        )
         .collect();
     lists.push(("NOTE", (0..128u8).map(note_name).collect()));
     let colors = (0..MOD_SOURCE.len() as u32).map(|s| crate::mod_assign::source_hex(s).to_string());
@@ -474,9 +479,9 @@ mod tests {
         );
         assert_eq!(code("DISPLAY_SHAPE", "DOT"), Shape::Dot as u32);
         assert_eq!(code("FX_DRAW", "RECT"), 5);
-        assert_eq!(code("FX_DRAW", "RECORD"), bass_synth_dsp::fx_view::RECORD as u32);
-        assert_eq!(code("FX_STYLE", "SC_KEY"), bass_synth_dsp::fx_view::Style::ScKey as u32);
-        assert_eq!(code("FX_DISP", "ott"), bass_synth_dsp::fx_view::DISP_OTT);
+        assert_eq!(code("FX_DRAW", "RECORD"), bass_synth_ui::fx_view::RECORD as u32);
+        assert_eq!(code("FX_STYLE", "SC_KEY"), bass_synth_ui::fx_view::Style::ScKey as u32);
+        assert_eq!(code("FX_DISP", "ott"), bass_synth_ui::fx_view::DISP_OTT);
         assert_eq!(code("FX_SC_PART", "LISTEN"), 3);
         assert_eq!(code("DISPLAY_STYLE", "ENV_DISABLED"), Style::EnvDisabled as u32);
         assert_eq!(code("DISPLAY_STYLE", "HANDLE_X"), Style::HandleX as u32);
@@ -491,7 +496,7 @@ mod tests {
         assert_eq!(code("KNOB_GESTURE", "KEY"), bass_synth_dsp::knob::GESTURE_KEY);
         assert_eq!(code("KNOB_GESTURE", "PRESS"), bass_synth_dsp::knob::GESTURE_PRESS);
         assert_eq!(code("WHEEL", "MOD"), crate::knob::WHEEL_MOD);
-        assert_eq!(code("EQ_AXIS", "FREQ_LABEL"), bass_synth_dsp::eq_view::AXIS_FREQ_LABEL);
+        assert_eq!(code("EQ_AXIS", "FREQ_LABEL"), bass_synth_ui::eq_view::AXIS_FREQ_LABEL);
         assert_eq!(code("SNAP", "UNDO"), crate::snapshot::H_UNDO as u32);
         assert_eq!(code("SNAP", "HEAD"), crate::snapshot::SNAP_HEAD as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
@@ -530,7 +535,10 @@ mod tests {
     fn labels_table_has_one_row_per_list_and_the_note_names() {
         let (_, text) = labels_table();
         let rows: Vec<Vec<&str>> = text.split('\n').map(|r| r.split('\t').collect()).collect();
-        assert_eq!(rows.len(), LISTS.len() + 3);
+        assert_eq!(
+            rows.len(),
+            LISTS.len() + bass_synth_ui::phone_nav::NAV_LABEL_LISTS.len() + 3
+        );
         let row = |key: &str| rows.iter().find(|r| r[0] == key).unwrap();
         assert_eq!(
             row("SEQ_RATE")[1..],
